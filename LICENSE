@@ -19,8 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-This project links to and can run third-party voice models. Their code and
-model weights carry their own licenses; see engine/docs/MODELS.md. Do not use
-voice cloning on a person's voice without permission, and disclose synthetic
-speech when sharing it publicly.
