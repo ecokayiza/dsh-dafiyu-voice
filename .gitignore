@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+env/
+env-gsv/
+*.egg-info/
+engine/tests/.work/
+plugin/test/.probe/
+
+# Local uv caches / interpreters
+.uv-cache/
+.uv-python/
+
+# Runtime output and local configuration
+engine/out/
+engine/logs/
+engine/work/
+engine/config.json
+engine/models/adapters/*.json
+.scratch/
+*.log
+
+# Model trees: keep only adapter code
+engine/models/*
+!engine/models/adapters/
+engine/models/adapters/*
+!engine/models/adapters/*.py
+
+# Voices are personal data: reference audio, transcripts, datasets and weights
+engine/voices/*
+!engine/voices/.gitkeep
+
+# Binary model/audio artifacts should never be committed by accident
+*.ckpt
+*.pth
+*.pt
+*.safetensors
+*.onnx
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.m4a
+*.zip
+*.tar.gz
+
+# Secrets
+.env
+.env.*
+
+# Explorer / editor
+.DS_Store
+.vscode/
+.idea/

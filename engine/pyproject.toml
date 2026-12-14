@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dafiyu-engine"
+version = "0.7.6"
+description = "Local voice engine for dsh-dafiyu-voice: one folder for code, GPT-SoVITS models, portable voices, inference and training."
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = "MIT"
+authors = [{ name = "dafiyu" }]
+keywords = ["tts", "voice-cloning", "gpt-sovits", "deepseek-harness"]
+dependencies = [
+  "numpy>=1.24",
+  "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+train = ["pyyaml>=6"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+dafiyu = "src.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

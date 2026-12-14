@@ -1,0 +1,58 @@
+{
+  "name": "dsh-dafiyu-voice",
+  "version": "0.9.0",
+  "description": "大肥鱼的克隆音色：全局 speak 工具、本地语音引擎，以及左侧栏里的语音配置页。",
+  "icon": "./assets/icon.svg",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./icon": "./assets/icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ecokayiza/dsh-dafiyu-voice.git",
+    "directory": "plugin"
+  },
+  "homepage": "https://github.com/ecokayiza/dsh-dafiyu-voice",
+  "bugs": {
+    "url": "https://github.com/ecokayiza/dsh-dafiyu-voice/issues"
+  },
+  "files": [
+    "assets",
+    "cordis.patch.yml",
+    "lib",
+    "locale/*.json",
+    "README.md"
+  ],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "tts",
+    "voice",
+    "gpt-sovits",
+    "voice-cloning"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "test": "node test/probe.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  }
+}
+
