@@ -1,8 +1,8 @@
 """Playback with a look-ahead queue.
 
 The daemon synthesises one piece at a time and enqueues it immediately: the
-first piece starts playing while the next is still rendering, so a long answer
-opens its mouth in ~3 s instead of waiting for the whole take.
+first piece starts playing while the next is still rendering. One more line
+can be prepared while the previous line plays.
 
 `winsound` is used on Windows because it plays a WAV image from memory without
 a temporary file or an audio library. Everywhere else playback is a no-op; the
@@ -34,16 +34,18 @@ def play_wav(image: bytes) -> bool:
 
 
 class Speaker:
-    """Stream one line at a time. Only explicit cancellation discards pieces."""
+    """One producer may render the next line while the current one plays."""
 
     def __init__(self, player=play_wav, on_state=None):
         self._player = player
         self._on_state = on_state or (lambda state, text: None)
         self._queue: queue.Queue = queue.Queue()
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
+        self._pending = 0
         self._generation = 0
         self._open = False
         self._closed = False
+        self.last_error: str | None = None
         self._idle = threading.Event()
         self._idle.set()
         self._thread = threading.Thread(target=self._run, name="dafiyu-speaker", daemon=True)
@@ -56,12 +58,12 @@ class Speaker:
             logger.debug("subtitle publish failed", exc_info=True)
 
     def begin(self) -> None:
-        """The serial synthesis thread must not interrupt the previous line."""
-        self._idle.wait()
+        """Bound look-ahead to one extra line. Only stop() invalidates queued audio."""
         with self._lock:
+            self._lock.wait_for(lambda: self._closed or self._pending < 2)
             if self._closed:
                 raise RuntimeError("speaker is closed")
-            self._generation += 1
+            self._pending += 1
             self._open = True
             self._idle.clear()
 
@@ -88,6 +90,8 @@ class Speaker:
             self._generation += 1
             self._open = False
             self._drain()
+            self._pending = 0
+            self._lock.notify_all()
             self._publish("idle", "")
             self._idle.set()
 
@@ -95,6 +99,7 @@ class Speaker:
         with self._lock:
             self._closed = True
             self._open = False
+            self._lock.notify_all()
             self._idle.set()
             self._drain()
         self._queue.put(None)
@@ -108,6 +113,7 @@ class Speaker:
                 return
 
     def _run(self) -> None:
+        caption = None
         while True:
             item = self._queue.get()
             if item is None:
@@ -115,10 +121,30 @@ class Speaker:
             generation, image, text = item
             with self._lock:
                 if self._closed or generation != self._generation:
+                    caption = None
                     continue
                 if image is None:
                     self._publish("idle", "")
-                    self._idle.set()
+                    caption = None
+                    self._pending -= 1
+                    if not self._pending:
+                        self._idle.set()
+                    self._lock.notify_all()
                     continue
-                self._publish("speaking", text)
-            self._player(image)
+                if caption is None:
+                    self.last_error = None
+                if caption != (generation, text):
+                    self._publish("speaking", text)
+                    caption = (generation, text)
+            try:
+                played = self._player(image)
+            except Exception as error:
+                # A device error must not strand the end marker or the next line.
+                self.last_error = f"{type(error).__name__}: {error}"
+                logger.warning("playback failed: %s", self.last_error)
+            else:
+                if played is False:
+                    self.last_error = (
+                        "播放失败，请检查 Windows 默认音频设备。"
+                        if os.name == "nt" else "当前系统仅支持生成 WAV 文件。"
+                    )

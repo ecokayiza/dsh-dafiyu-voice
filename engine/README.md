@@ -7,7 +7,7 @@
 ```text
 engine/
   src/              Python 引擎代码（脚本都在 src）
-  tests/ docs/             测试、文档
+  docs/                    引擎文档
   models/adapters/         模型适配器（每个模型一个文件，src 不感知具体模型）
   models/gpt-sovits/       GPT-SoVITS 源码 + 底模（需自行准备，可指向已有安装）
   voices/<id>/             可移植音色包：参考音频、微调权重、数据集
@@ -21,7 +21,9 @@ engine/
 
 音色不需要注册：`voices/*/voice.json` 会被自动发现。`voices/master/` 是默认音色——`config.json` 里的 `voice` 留空、或写的 id 已经不存在时，引擎自动用 master；连 master 都没有时才退回任意一个已安装音色。所以搬走、改名一个音色文件夹不会让引擎起不来。
 
-`lang=auto` 时，一行里的中文、日文、英文会按语言切成连续片段，分别选参考音频和 G2P；例如 `Hello！我是大肥鱼，仕事、頑張ろう！` 会走 `en → zh → ja` 三段。微调 GPT 在生僻句子上提前 EOS 时，适配器会用底模 GPT + 微调 SoVITS 重试，保留音色。
+`lang=auto` 时，中、日、英文分别选择参考音和发音规则。例如 `Hello！我是大肥鱼，仕事、頑張ろう！` 会走 `en → zh → ja` 三段。
+
+较长的分句独立合成和检查。GPT-SoVITS 计算发声时长时排除首尾静音，限制长停顿计入的时长。过短时改用常规解码，必要时拆段或切换到底模 GPT，保留所选 SoVITS 音色。前段未通过检查时会报告失败位置，不跳到下一段。
 
 ## 文档
 
@@ -209,6 +211,8 @@ zip 的顶层是 `dafiyu/`，解压到另一台机器的 `engine/voices/` 下就
 
 字幕是独立的本地 HTTP 流，默认 `8793`：`GET /speech.json?since=<rev>` 会挂起最多两秒，状态是 `speaking` 或 `idle`。
 
+工具参数 `subtitle` 对应协议字段 `payload.display`，命令行用 `say --display`。播放时默认逐段显示原文。传入不同的字幕文本后，整句播放期间保留该文本，不参与分段、语言识别或合成。
+
 ## 设计边界
 
 - **插件不碰模型**：它只传 voice id、参数和文本；引擎自己解析 `voice.json` 和权重。
@@ -217,7 +221,9 @@ zip 的顶层是 `dafiyu/`，解压到另一台机器的 `engine/voices/` 下就
 - **Windows 播放**：播放使用 `winsound`；其他平台仍会合成并写文件，但不会自动出声。
 - **失败要能看见**：`doctor` 检查解释器、依赖、后端、参考音频和权重；插件设置页显示同一份状态。
 
-## 测试
+## 本地测试
+
+测试目录不随仓库分发。本机已有 `engine/tests/` 时，从仓库根目录运行以下命令。
 
 ```powershell
 cd engine

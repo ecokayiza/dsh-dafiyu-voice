@@ -274,6 +274,7 @@ window.__ModuleLoader__.load({
       const [dirty, setDirty] = React.useState(false)
       const [testText, setTestText] = React.useState('你好，我是大肥鱼，今天也在这里陪你。')
       const [testLang, setTestLang] = React.useState('auto')
+      const [testSubtitle, setTestSubtitle] = React.useState('')
       const [testResult, setTestResult] = React.useState(null)
       const [testing, setTesting] = React.useState(false)
 
@@ -446,7 +447,7 @@ window.__ModuleLoader__.load({
         setTesting(true)
         setTestResult(null)
         setMessage({ text: '', tone: 'info' })
-        call(connection, 'voice.test', { text, lang: testLang }).then((value) => {
+        call(connection, 'voice.test', { text, lang: testLang, subtitle: testSubtitle.trim() }).then((value) => {
           setTestResult(value)
           setMessage({ text: value.play ? '合成完成。' : '已生成 WAV，播放已关闭。', tone: 'success' })
         }).catch((error) => {
@@ -507,7 +508,9 @@ window.__ModuleLoader__.load({
           : Object.values(selectedVoice.samples || {}).some((sample) => sample?.exists))
         : false
       const missing = value.engine?.backend?.missing || []
-      const problem = value.sync_error || value.connection_error || value.engine?.voice_error || value.last_error
+      const engineError = value.sync_error || value.connection_error || value.engine?.voice_error
+        || (value.settings.play && value.engine?.playback_error)
+      const problem = engineError || value.last_error
         || missing.length || (value.listening && !value.engine?.voice?.ready)
       const statusTone = problem ? 'warning'
         : !value.listening ? 'stopped' : value.engine.backend?.loaded ? 'ready' : 'connected'
@@ -709,11 +712,11 @@ window.__ModuleLoader__.load({
             React.createElement('div', null, `Python ${value.python}`),
             React.createElement('div', null, `日志 ${value.log}`),
           ),
-          value.sync_error || value.connection_error || value.engine?.voice_error
+          engineError
             ? React.createElement('div', {
               role: 'alert',
               style: { ...hintStyle, color: 'var(--dsw-alias-state-error-primary)', overflowWrap: 'anywhere' },
-            }, value.sync_error || value.connection_error || value.engine.voice_error)
+            }, engineError)
             : null,
           value.listening && value.settings.subtitlePort && value.engine?.subtitle_port === 0
             ? React.createElement('p', { style: hintStyle }, '字幕服务未启动，请检查字幕端口是否被占用。')
@@ -791,6 +794,18 @@ window.__ModuleLoader__.load({
                 style: { ...textareaStyle(), minHeight: 72 },
                 rows: 3,
                 spellCheck: false,
+              }),
+            )),
+            value.settings.play && value.settings.subtitlePort > 0 && wide(React.createElement(
+              Field,
+              { label: '字幕（可选）', hint: '留空时跟随原文。字幕不会被朗读。' },
+              React.createElement('input', {
+                'aria-label': '试听字幕',
+                value: testSubtitle,
+                placeholder: '日语试听时可填写中文翻译',
+                disabled: testing,
+                onChange: (event) => { setTestSubtitle(event.target.value); setTestResult(null) },
+                style: inputStyle(),
               }),
             )),
             wide(React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },

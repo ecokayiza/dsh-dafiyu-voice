@@ -150,5 +150,5 @@ def fit(self, workspace, voice_id, *, epochs_s2=200, epochs_s1=30,
 - [ ] 改参数后下一句生效（cache key 包含文件 mtime）；
 - [ ] `render()` 返回 float32 `[-1, 1]`，不是 int16；
 - [ ] 空文本、缺参考音频、模型缺失时返回 `BackendError`，不要静默；
-- [ ] 在 `engine/tests/test_adapters.py` 加 catalog/构造测试；
+- [ ] 在本地测试套件中检查适配器发现和构造；
 - [ ] 更新 `engine/docs/MODELS.md` 的能力与许可证说明。

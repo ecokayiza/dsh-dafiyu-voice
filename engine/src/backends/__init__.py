@@ -8,7 +8,7 @@ at runtime. An adapter is a small module with:
 * ``BACKEND``: a class constructed with ``model_root``, ``device``,
   ``engine_root``, ``options`` and ``python`` keyword arguments;
 * ``check()``, ``warm()``, ``render(...)`` and optional ``close()`` /
-  ``check_voice(voice, config)`` / ``train(...)`` methods.
+  ``check_voice(voice, config)`` / ``warm_voice(voice, config)`` / ``train(...)`` methods.
 
 Adding a model therefore never edits ``src``.
 """

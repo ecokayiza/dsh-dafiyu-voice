@@ -5,7 +5,7 @@
  * route handler owns config persistence, this module owns talking to the
  * engine and reading the engine's voice catalog.
  */
-import { engineStatus, ensureEngine, ask, pythonFor, speakLine } from './engine.js'
+import { engineStatus, ensureEngine, ask, pythonFor } from './engine.js'
 import { enginePaths, hasEngineSource, readJson, readVoices } from './fs.js'
 
 /** The settings page's status block, from disk when the engine is down. */
@@ -54,11 +54,6 @@ export async function warm(settings, tracked) {
     engine: report?.backend?.name || settings.backend || 'auto',
     status: report,
   }
-}
-
-/** One spoken test line, using the same path as the tool. */
-export async function test(settings, tracked, text, lang = 'auto') {
-  return speakLine(settings, tracked, text, lang)
 }
 
 /** Local catalog for the page's voice picker (works with the engine down). */

@@ -97,7 +97,7 @@ cd engine
 ```text
 engine/
   src/           代码与脚本
-  tests/ docs/
+  docs/
   config.json
   voices/
   models/

@@ -201,11 +201,13 @@ export async function ensureEngine(settings, tracked, options = {}) {
   signal.throwIfAborted()
   if (tracked.starting) return tracked.starting
   tracked.starting = (async () => {
-    const open = await portOpen(port)
-    signal.throwIfAborted()
-    if (open) {
+    try {
       await verifyEngine(settings, signal)
       return { listening: true, started: false, port, root: enginePaths(settings.engine).root }
+    } catch (error) {
+      signal.throwIfAborted()
+      // Only a refused connection means we should start a new process.
+      if (error.cause?.code !== 'ECONNREFUSED') throw error
     }
     const spawned = spawnEngine(settings, tracked)
     const waitMs = options.waitMs ?? 180000
@@ -284,7 +286,7 @@ export function ask(port, method, payload = {}, timeoutMs = 300000, signal) {
       }
     })
     socket.once('error', (error) => {
-      finish(new Error(`voice engine connection failed: ${error.message}`))
+      finish(new Error(`voice engine connection failed: ${error.message}`, { cause: error }))
     })
     socket.once('end', () => {
       finish(new Error('voice engine closed the connection without a reply'))
@@ -297,7 +299,7 @@ export async function speakLine(settings, tracked, text, lang, options = {}) {
   await ensureEngine(settings, tracked, options)
   const reply = await ask(settings.port, 'speak', {
     text,
-    display: text,
+    display: options.subtitle || text,
     lang,
     play: settings.play,
     voice: settings.voice,
@@ -311,6 +313,10 @@ export async function speakLine(settings, tracked, text, lang, options = {}) {
 
 /** Engine status when it is up; `null` when it is not (never starts it). */
 export async function engineStatus(settings, timeoutMs = 10000) {
-  if (!(await portOpen(settings.port))) return null
-  return verifyRoot(settings, await ask(settings.port, 'status', {}, timeoutMs))
+  try {
+    return verifyRoot(settings, await ask(settings.port, 'status', {}, timeoutMs))
+  } catch (error) {
+    if (error.cause?.code === 'ECONNREFUSED') return null
+    throw error
+  }
 }

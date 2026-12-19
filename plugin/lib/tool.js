@@ -50,6 +50,11 @@ export function createSpeakTool(getSettings, getSession, hooks = {}) {
         description: 'The line to speak, as it should be read aloud: one or two sentences, '
           + 'no markdown, emoji, paths or URLs.',
       },
+      subtitle: {
+        type: 'string',
+        description: 'Optional caption for the whole line. For Japanese speech, put the Chinese '
+          + 'translation here. Only text is spoken. Omit to show the spoken words as they play.',
+      },
       lang: {
         type: 'string',
         enum: ['zh', 'ja', 'en', 'auto'],
@@ -76,6 +81,10 @@ export function createSpeakTool(getSettings, getSession, hooks = {}) {
     execute: async (args) => {
       const text = typeof args.text === 'string' ? args.text.trim() : ''
       if (!text) throw new Error('nothing to say: `text` is empty')
+      if (args.subtitle !== undefined && typeof args.subtitle !== 'string') {
+        throw new Error('`subtitle` must be a string')
+      }
+      const subtitle = args.subtitle?.trim()
       const settings = getSettings()
       assertSpeakReady(settings)
       const tracked = getSession()
@@ -83,7 +92,7 @@ export function createSpeakTool(getSettings, getSession, hooks = {}) {
       // Chain onto the previous line so requests keep their order and the
       // engine never sees overlapping speak jobs from this session.
       queue = queue
-        .then(() => speakLine(settings, tracked, text, lang))
+        .then(() => speakLine(settings, tracked, text, lang, { subtitle }))
         .then((reply) => {
           if (!tracked.controller.signal.aborted) hooks.onSuccess?.(reply)
           return reply

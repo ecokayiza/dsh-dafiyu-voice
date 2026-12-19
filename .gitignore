@@ -6,8 +6,10 @@ __pycache__/
 env/
 env-gsv/
 *.egg-info/
-engine/tests/.work/
-plugin/test/.probe/
+
+# Local test suites and their generated files
+/engine/tests/
+/plugin/test/
 
 # Local uv caches / interpreters
 .uv-cache/

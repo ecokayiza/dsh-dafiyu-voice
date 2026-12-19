@@ -50,7 +50,7 @@ class VoiceEngine:
 
     @property
     def busy(self) -> bool:
-        return self._busy
+        return self._busy or not self.speaker.wait(0)
 
     # ------------------------------------------------------------------ config
 
@@ -222,7 +222,8 @@ class VoiceEngine:
             "voices": [item.to_dict() for item in voices],
             "voice_errors": errors,
             "subtitle_port": self.feed.bound_port,
-            "busy": self._busy,
+            "playback_error": self.speaker.last_error,
+            "busy": self.busy,
         }
 
     def warm(self) -> dict[str, Any]:
@@ -232,7 +233,11 @@ class VoiceEngine:
         if report["backend"]["missing"]:
             raise EngineError("; ".join(report["backend"]["missing"]))
         try:
-            self._backend.warm()
+            warm_voice = getattr(self._backend, "warm_voice", None)
+            if callable(warm_voice):
+                warm_voice(self.voice(), self.config)
+            else:
+                self._backend.warm()
         except (BackendError, EngineError) as error:
             raise EngineError(str(error)) from error
         report["backend"]["loaded"] = bool(getattr(self._backend, "loaded", False))
@@ -266,7 +271,13 @@ class VoiceEngine:
         text = text.strip()
         if not text:
             raise EngineError("nothing to say: `text` is empty")
-        display = str(request.get("display") or text).strip() or text
+        display = request.get("display", "")
+        if not isinstance(display, str):
+            raise EngineError("`display` must be a string")
+        display = display.strip()
+        # Older clients echo text in display. Only a distinct caption overrides it.
+        if display == text:
+            display = ""
         lang = speech.text_lang(str(request.get("lang") or "auto"))
 
         voice = self.voice(str(request.get("voice") or "") or None)
@@ -277,24 +288,12 @@ class VoiceEngine:
             gain = max(0.0, min(1.0, float(request["volume"])))
         out = self._output_path(request.get("out"))
 
-        auto = lang == "auto"
-        if auto:
-            # Split at script boundaries so Chinese, Japanese and English in
-            # one line each get their own reference clip and G2P.
+        if lang == "auto":
             parts = speech.language_parts(text, config.part_min, config.part_max)
-            display_parts = [
-                part for part, _ in speech.language_parts(display, config.part_min, config.part_max)
-            ]
         else:
-            parts = [
-                (part, lang)
-                for part in speech.split_parts(text, config.part_min, config.part_max)
-            ]
-            display_parts = speech.split_parts(display, config.part_min, config.part_max)
+            parts = [(part, lang) for part in speech.split_parts(text, config.part_min, config.part_max)]
         if not parts:
             raise EngineError("nothing speakable after normalisation")
-        if len(display_parts) != len(parts):
-            display_parts = [display] * len(parts)
 
         cache: dict[str, Any] = {}
 
@@ -316,44 +315,45 @@ class VoiceEngine:
         # Validate every reference before starting playback so a missing clip
         # cannot leave half a line playing.
         for _, part_lang in parts:
-            sample_for(part_lang if auto else lang)
+            sample_for(part_lang)
 
         backend = self.backend(voice)
         engine_name = str(getattr(backend, "name", self.backend_name(voice)))
         self._busy = True
         pieces: list = []
         rate = 0
+        opened = False
         try:
-            if play:
-                self.speaker.begin()
             for index, (part, part_lang) in enumerate(parts):
-                text_lang = part_lang if auto else lang
-                sample = sample_for(text_lang)
+                sample = sample_for(part_lang)
                 prompt_lang = sample.lang if sample.lang in ("zh", "ja", "en") else "zh"
-                utterance = speech.close_sentence(part)
-                samples, part_rate = backend.render(
-                    text=utterance,
-                    text_lang=text_lang,
-                    reference=sample,
-                    prompt_lang=prompt_lang,
-                    voice=voice,
-                    config=config,
-                )
-                if part_rate <= 0 or (rate and rate != part_rate):
-                    raise EngineError("backend returned an invalid or inconsistent sample rate")
+                try:
+                    samples, part_rate = backend.render(
+                        text=speech.close_sentence(part, part_lang),
+                        text_lang=part_lang,
+                        reference=sample,
+                        prompt_lang=prompt_lang,
+                        voice=voice,
+                        config=config,
+                    )
+                    if part_rate <= 0 or (rate and rate != part_rate):
+                        raise EngineError("invalid or inconsistent sample rate")
+                    if not np.isfinite(samples).all() or not audio.peak(samples):
+                        raise EngineError("empty, silent or non-finite audio")
+                except (BackendError, EngineError, audio.AudioError) as error:
+                    raise EngineError(f"{engine_name} part {index + 1}/{len(parts)} ({part_lang}): {error}") from error
                 rate = part_rate
                 pieces.append(samples)
                 if play:
+                    if not opened:
+                        self.speaker.begin()
+                        opened = True
                     self.speaker.enqueue(
                         audio.wav_image(samples * gain if gain != 1 else samples, rate),
-                        display_parts[index] if index < len(display_parts) else part,
+                        display or part,
                     )
-            if not pieces:
-                raise EngineError("backend produced no audio")
-            merged = np.concatenate(pieces)
+            merged = pieces[0] if len(pieces) == 1 else np.concatenate(pieces)
             path = audio.save_wav(out, merged, rate)
-            if play:
-                self.speaker.finish()
             return {
                 "ok": True,
                 "path": str(path),
@@ -364,11 +364,11 @@ class VoiceEngine:
                 "parts": len(parts),
                 "play": play,
             }
-        except Exception:
-            if play:
-                self.speaker.stop()
-            raise
         finally:
+            # Seal even an incomplete line. Cancelling here discards valid pieces
+            # still in the queue, including the end of the preceding line.
+            if opened:
+                self.speaker.finish()
             self._busy = False
 
     def _output_path(self, value: Any) -> Path:

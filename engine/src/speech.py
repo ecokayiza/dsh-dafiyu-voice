@@ -2,8 +2,8 @@
 
 GPT-SoVITS splits and prosodises on sentence punctuation, so punctuation is
 kept while markdown, emoji and control characters are removed. The splitter is
-the only thing that decides where a line becomes several synthesis calls: the
-first piece plays while the rest are still rendering.
+source of playback boundaries. A backend can retry a failed piece in smaller
+chunks, but must return the complete piece before playback advances.
 """
 
 from __future__ import annotations
@@ -13,13 +13,17 @@ import re
 import unicodedata
 
 #: Letters, digits, CJK, kana, Hangul, apostrophes, spaces and sentence marks.
-KEEP = re.compile(r"[^0-9A-Za-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af'’ ，。、！？；：,.!?;:…]+")
+KEEP = re.compile(r"[^0-9A-Za-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af'’ ，。、！？；：,.!?;:…]+")
 
 TERMINALS = "。！？!?；;…"
 CLAUSES = "，,、：:"
 _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _KANA = re.compile(r"[\u3040-\u30ff]")
 _HANGUL = re.compile(r"[\uac00-\ud7af]")
+_CJK_CHAR = rf"(?:{_CJK.pattern}|{_KANA.pattern}|{_HANGUL.pattern})"
+_BREAK = re.compile(
+    rf"(?<=[{TERMINALS}])|(?<=\.)(?=\s)|(?<={_CJK_CHAR},)(?= *{_CJK_CHAR})"
+)
 _ALPHA = re.compile(r"[A-Za-z]")
 _LATIN = re.compile(r"[0-9A-Za-z]")
 _PUNCT = re.compile(r"[，。、！？；：,.!?;:…]")
@@ -44,26 +48,36 @@ def normalize(text: str) -> str:
 
 
 def _hard_split(part: str, limit: int) -> list[str]:
-    """Split a part that has no usable punctuation, preferring a space break."""
+    """Keep words intact where possible and avoid orphaning a very short tail."""
     pieces: list[str] = []
-    while len(part) > limit:
-        cut = part.rfind(" ", limit // 2, limit + 1)
-        if cut < limit // 2:
-            cut = limit
-        pieces.append(part[:cut].strip())
-        part = part[cut:].strip()
-    if part:
-        pieces.append(part)
+    start = 0
+    while len(part) - start > limit:
+        end = start + limit
+        cut = part.rfind(" ", start + 1, end + 1)
+        if cut < 0:
+            cut = end
+            if len(part) - end < limit // 2 and any(c.isalnum() for c in part[end:]):
+                cut = (start + len(part) + 1) // 2
+        pieces.append(part[start:cut].strip())
+        start = cut + 1 if part[cut] == " " else cut
+    if start < len(part):
+        pieces.append(part[start:].strip())
     return pieces
+
+
+def _separate(left: str, right: str) -> bool:
+    """Keep substantial clauses independent, whichever one comes first."""
+    if left[-1] not in TERMINALS + ",":
+        return False
+    before, after = count_cjk(left), count_cjk(right)
+    return min(before, after) >= 4 or (min(before, after) > 0 and max(before, after) >= 6)
 
 
 def split_parts(text: str, min_chars: int = 12, max_chars: int = 26) -> list[str]:
     """Cut a line into pieces that are cheap to stream.
 
-    Sentence ends always split. A long sentence may additionally split at a
-    comma once the piece is at least `min_chars`. Neighbouring pieces shorter
-    than `min_chars` merge when the result still fits `max_chars`; anything
-    left longer than `max_chars` is cut at a word boundary.
+    Check each substantial CJK clause independently of its neighbours.
+    Prefer punctuation, merge small neighbours and balance long wordless runs.
     """
     if not text:
         return []
@@ -71,41 +85,33 @@ def split_parts(text: str, min_chars: int = 12, max_chars: int = 26) -> list[str
     if not cleaned:
         return []
 
-    sentences: list[str] = []
-    buffer = ""
-    for index, char in enumerate(cleaned):
-        buffer += char
-        if char in TERMINALS or (char == "." and cleaned[index + 1:index + 2].isspace()):
-            sentences.append(buffer.strip())
-            buffer = ""
-    if buffer.strip():
-        sentences.append(buffer.strip())
-
     clauses: list[str] = []
-    for sentence in sentences:
-        if len(sentence) <= max_chars or not any(mark in sentence for mark in CLAUSES):
-            clauses.append(sentence)
+    for piece in _BREAK.split(cleaned):
+        piece = piece.strip()
+        if len(piece) <= max_chars:
+            if piece:
+                clauses.append(piece)
             continue
-        buffer = ""
-        for char in sentence:
-            buffer += char
-            if char in CLAUSES and len(buffer) >= min_chars:
-                clauses.append(buffer.strip())
-                buffer = ""
-        if buffer.strip():
-            clauses.append(buffer.strip())
+        start = 0
+        for end, char in enumerate(piece, 1):
+            if char in CLAUSES and end - start >= min_chars:
+                clauses.append(piece[start:end].strip())
+                start = end
+        if start < len(piece):
+            clauses.append(piece[start:].strip())
 
     merged: list[str] = []
     for clause in clauses:
-        separator = " " if merged and _ALPHA.match(clause) else ""
+        separator = " " if _LATIN.match(clause) else ""
         if (
             merged
-            and (len(merged[-1]) < min_chars or len(clause) < min_chars)
+            and min(len(merged[-1]), len(clause)) < min_chars
             and len(merged[-1]) + len(separator) + len(clause) <= max_chars
+            and not _separate(merged[-1], clause)
         ):
             merged[-1] += separator + clause
-        else:
-            merged.append(clause)
+            continue
+        merged.append(clause)
 
     parts: list[str] = []
     for clause in merged:
@@ -191,7 +197,7 @@ def language_parts(
     return parts
 
 
-def close_sentence(text: str) -> str:
+def close_sentence(text: str, lang: str = "zh") -> str:
     """Give a synthesis part a terminal mark.
 
     A piece cut at a comma can make GPT-SoVITS emit a very short, quiet take;
@@ -201,11 +207,13 @@ def close_sentence(text: str) -> str:
     cleaned = text.strip()
     if not cleaned:
         return ""
+    if lang == "en" and cleaned.endswith("。"):
+        return cleaned[:-1] + "."
     if cleaned[-1] in TERMINALS or cleaned.endswith("."):
         return cleaned
     if cleaned[-1] in CLAUSES:
         cleaned = cleaned[:-1].rstrip()
-    return cleaned + "。"
+    return cleaned + ("." if lang == "en" else "。")
 
 
 def count_cjk(text: str) -> int:
@@ -216,7 +224,7 @@ def count_latin(text: str) -> int:
     return len(_LATIN.findall(text))
 
 
-def estimate_seconds(text: str) -> float:
+def estimate_seconds(text: str, *, minimum: float = 0.5) -> float:
     """A conservative lower bound for how long `text` should take to say.
 
     Renders that come back shorter than this are the known silent/collapsed
@@ -224,7 +232,7 @@ def estimate_seconds(text: str) -> float:
     """
     cjk = count_cjk(text)
     latin = count_latin(text)
-    return max(0.5, 0.7 * (0.24 * cjk + 0.075 * latin))
+    return max(minimum, 0.7 * (0.24 * cjk + 0.075 * latin))
 
 
 def detect_lang(text: str) -> str:

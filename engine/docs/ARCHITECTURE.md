@@ -28,7 +28,6 @@ dsh-dafiyu-voice/
       tool.js                 speak 工具
       index.js                Fetch 路由、configEditor、systemPrompt
       client.js               侧边栏页面
-    test/probe.mjs
 
   engine/
     src/                      Python 包本体（就是 src，不是 src/dafiyu）
@@ -51,7 +50,7 @@ dsh-dafiyu-voice/
       adapters/<name>.json    该模型的参数值（运行时生成）
       <name>/                 模型树 / 权重 / cache
     voices/<id>/              可移植音色包
-    tests/ docs/
+    docs/
     config.json
     out/ logs/ work/          运行时生成
 
@@ -207,12 +206,14 @@ DSH 会话
                       │    └─ create()     加载适配器
                       ├─ speech.language_parts()  按 en/zh/ja 切段、逐段选参考
                       ├─ backend.render()  逐段合成（必要时适配器内部回退权重）
-                      ├─ audio.save_wav()  始终满电平
-                      ├─ Speaker.enqueue() 按 volume 播放
-                      └─ SubtitleFeed.publish() → 8793
+                      ├─ Speaker.enqueue() 按 volume 逐段播放
+                      │    └─ SubtitleFeed.publish() → 8793
+                      └─ audio.save_wav()  整句成功后保留原始电平
 ```
 
-`speak` 工具把这一行放进插件的后台队列后立刻返回，模型不会被合成阻塞；后台按顺序处理。播放线程收到句尾标记后清空字幕并通知下一句。合成完成时，最后一段音频可能还在播放。
+`speak` 入队即返回。引擎按顺序合成，播放队列最多容纳当前句和下一句。播放线程处理句尾标记后清空字幕。只有合成和播放都结束后，引擎才视为空闲。
+
+工具的 `subtitle` 和命令行的 `--display` 共用协议字段 `payload.display`。省略、留空或与原文相同时，逐段显示原文。其他文本按整句显示，不经过语音清洗或切分，连续片段不会重复刷新同一字幕。
 
 设置页保存时：
 
@@ -251,7 +252,7 @@ zip 顶层是 `dafiyu/`，解压到另一台机器的 `engine/voices/` 即可。
 - 卸载插件或切换进程设置时，`EngineSession.stop()` 取消待处理请求并停止本插件启动的子进程。
 - 旧进程占端口：`ask()` 先检查 `protocol`，不匹配就报 “stop the old voice daemon”。
 - 模型缺失：`status.backend.missing` 和 `doctor` 都会列出路径，页面显示黄色提示。
-- 音频不可用：适配器抛 `BackendError`，`speak` 返回 `ok:false`，不会静默播放半截。
+- 音频不可用时，`speak` 返回 `ok:false` 和失败片段信息。保留已入队音频，不保存残缺 WAV。设备播放错误由 `status.playback_error` 报告。
 
 ## 7. 扩展规则（给贡献者）
 

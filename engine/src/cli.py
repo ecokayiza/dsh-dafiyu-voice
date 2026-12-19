@@ -228,9 +228,11 @@ def _cmd_say(args) -> int:
     engine = VoiceEngine(workspace.root, config)
     engine.start()
     try:
-        reply = engine.speak(payload)
-        if reply.get("play"):
-            engine.wait_playback(timeout=args.timeout)
+        try:
+            reply = engine.speak(payload)
+        finally:
+            if payload["play"]:
+                engine.wait_playback(timeout=args.timeout)
     finally:
         engine.close()
     _print_result(reply, args.json)

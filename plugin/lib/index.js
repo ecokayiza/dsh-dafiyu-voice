@@ -13,9 +13,9 @@
  */
 import { isDeepStrictEqual } from 'node:util'
 import { effectiveConfig, isRecord, sanitizeSettings } from './config.js'
-import { EngineSession, ensureEngine } from './engine.js'
+import { EngineSession, ensureEngine, speakLine } from './engine.js'
 import { ensureEngineTree, hasEngineSource, writeEngineConfig, writeModelOptions } from './fs.js'
-import { status as readStatus, test as testLine, voices as listVoices, warm as warmEngine } from './service.js'
+import { status as readStatus, voices as listVoices, warm as warmEngine } from './service.js'
 import { createSpeakTool } from './tool.js'
 
 export { Config } from './config.js'
@@ -202,7 +202,12 @@ function boot(ctx, config) {
     if (method === 'voice.test') {
       const text = typeof payload?.text === 'string' ? payload.text.trim() : ''
       if (!text) return rpcFailure('dafiyu-voice/bad-request', '测试文本不能为空')
-      const reply = await testLine(runtimeSettings(), tracked, text, String(payload?.lang || 'auto'))
+      if (payload.subtitle !== undefined && typeof payload.subtitle !== 'string') {
+        return rpcFailure('dafiyu-voice/bad-request', '字幕必须是文本')
+      }
+      const reply = await speakLine(runtimeSettings(), tracked, text, payload.lang || 'auto', {
+        subtitle: payload.subtitle?.trim(),
+      })
       state.lastError = null
       return { ok: true, value: reply }
     }

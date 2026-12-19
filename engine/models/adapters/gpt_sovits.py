@@ -4,13 +4,8 @@ The heavy import (`torch`, the GPT-SoVITS tree) happens on first use, inside
 `_build`, so `dafiyu doctor` and the CLI can report a missing environment
 instead of crashing at import time.
 
-Two behaviours are inherited from the working 0.5 daemon because they matter
-for perceived quality:
-
-* a line is synthesised in pieces, and each piece is retried with more sampling
-  steps when it comes back too short or too quiet;
-* fine-tuned weights are preferred, but a voice without them still works with
-  the stock v2 pair (auto mode).
+Each piece is checked before playback. If the accelerated decoder stops early,
+retry through the regular v2 decoder before changing checkpoints.
 """
 
 from __future__ import annotations
@@ -20,6 +15,7 @@ import logging
 import os
 import sys
 import threading
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -47,7 +43,7 @@ OPTIONS = [
         "min": 4,
         "max": 64,
         "step": 1,
-        "help": "扩散步数；16 是速度与相似度的折中，重试时会自动增加。",
+        "help": "仅影响使用扩散采样的模型。标准 v2 解码不使用此参数。",
     },
     {
         "key": "temperature",
@@ -101,13 +97,13 @@ OPTIONS = [
     },
     {
         "key": "retries",
-        "label": "重试次数",
+        "label": "最大尝试次数",
         "type": "int",
         "default": 3,
         "min": 1,
         "max": 5,
         "step": 1,
-        "help": "一段话太短或太轻时最多重跑几次。",
+        "help": "每组权重的尝试上限，含首次合成。异常短音频会切换解码方式。",
     },
 ]
 
@@ -118,6 +114,33 @@ STOCK_SOVITS = Path("GPT_SoVITS/pretrained_models/gsv-v2final-pretrained") / "s2
 
 
 _SIBLINGS: dict[str, object] = {}
+
+
+def _english_data(tree: Path, work: Path) -> Path | None:
+    """Use GPT-SoVITS' bundled NLTK resources without a network download."""
+    for root in (tree / "nltk_data", tree / "runtime" / "nltk_data"):
+        if (root / "corpora" / "cmudict.zip").is_file():
+            return root
+    bundle = tree / "nltk_data.zip"
+    if not bundle.is_file():
+        return None
+    # NLTK can read the individual packages, but not an archive inside an archive.
+    target = work / "nltk_data"
+    names = ("corpora/cmudict.zip", "taggers/averaged_perceptron_tagger.zip",
+             "taggers/averaged_perceptron_tagger_eng.zip")
+    with zipfile.ZipFile(bundle) as archive:
+        for name in names:
+            member = f"nltk_data/{name}"
+            if member not in archive.namelist():
+                continue
+            path = target / name
+            if path.is_file() and path.stat().st_size == archive.getinfo(member).file_size:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(f".{os.getpid()}.tmp")
+            temporary.write_bytes(archive.read(member))
+            os.replace(temporary, path)
+    return target
 
 
 def _sibling(name: str):
@@ -180,6 +203,9 @@ class GptSovitsBackend:
 
     def close(self) -> None:
         with self._lock:
+            accel = getattr(self._tts, "t2s_accel", None)
+            if accel is not None:
+                accel.close()
             self._tts = None
             self._weights_key = None
 
@@ -277,7 +303,12 @@ class GptSovitsBackend:
         with self._lock:
             self._build()
 
-    def _build(self):
+    def warm_voice(self, voice: Voice, config: Config) -> None:
+        with self._lock:
+            pair = self.weight_pair(voice, config.version, config.model)
+            self._activate(self._build(pair), *pair)
+
+    def _build(self, pair: tuple[Path, Path] | None = None):
         if self._tts is not None:
             return self._tts
         missing = self.check()
@@ -289,21 +320,37 @@ class GptSovitsBackend:
             if entry not in sys.path:
                 sys.path.insert(0, entry)
 
+        gpt, sovits = pair or (self.tree / STOCK_GPT, self.tree / STOCK_SOVITS)
         is_half = self.device == "cuda"
         settings = {
             "device": self.device,
             "is_half": is_half,
             "version": "v2",
-            "t2s_weights_path": str(self.tree / STOCK_GPT),
-            "vits_weights_path": str(self.tree / STOCK_SOVITS),
+            "t2s_weights_path": str(gpt),
+            "vits_weights_path": str(sovits),
             "cnhuhbert_base_path": str(self.pretrained / "chinese-hubert-base"),
             "bert_base_path": str(self.pretrained / "chinese-roberta-wwm-ext-large"),
         }
+        work = (self.engine_root or self.tree) / "work"
+        try:
+            data = _english_data(self.tree, work)
+            if data:
+                import nltk
+
+                if str(data) not in nltk.data.path:
+                    nltk.data.path.append(str(data))
+        except (OSError, zipfile.BadZipFile, ImportError) as error:
+            logger.warning("English pronunciation data unavailable: %s", error)
         try:
             with _at_tree(self.tree):
                 from TTS_infer_pack.TTS import TTS, TTS_Config
 
-                self._tts = TTS(TTS_Config({"custom": settings}))
+                # Upstream writes this file on every switch. Keep it out of the
+                # model installation, which may also be in use by another app.
+                work.mkdir(parents=True, exist_ok=True)
+                tts_config = TTS_Config({"custom": settings})
+                tts_config.configs_path = str(work / "tts_infer.yaml")
+                self._tts = TTS(tts_config)
                 self._weights_key = (settings["t2s_weights_path"], settings["vits_weights_path"])
             logger.info("GPT-SoVITS loaded on %s", self.device)
         except Exception as error:
@@ -317,10 +364,15 @@ class GptSovitsBackend:
         key = (str(gpt), str(sovits))
         if self._weights_key == key:
             return
+        previous = self._weights_key
         self._weights_key = None
         with _at_tree(self.tree):
-            tts.init_t2s_weights(str(gpt))
-            tts.init_vits_weights(str(sovits))
+            if not previous or previous[0] != key[0]:
+                tts.init_t2s_weights(str(gpt))
+            if not previous or previous[1] != key[1]:
+                tts.init_vits_weights(str(sovits))
+                # Reference features belong to the SoVITS encoder that produced them.
+                tts.prompt_cache["ref_audio_path"] = None
         self._weights_key = key
 
     def _attempt(
@@ -332,62 +384,58 @@ class GptSovitsBackend:
         reference: Sample,
         prompt_lang: str,
         config: Config,
-        base_steps: int,
-        attempts: int,
     ) -> tuple | None:
-        """Try one loaded weight pair; return an acceptable take or None."""
-        need = speech.estimate_seconds(text) / config.speed
+        """Retry a short take without reloading the model or replaying its prefix."""
         options = self.options
-        best = None
+        attempts = max(1, int(options.get("retries", 3)))
+        seed = int(options.get("seed", -1))
+        request = {
+            "text_lang": text_lang,
+            "ref_audio_path": str(reference.audio),
+            "prompt_text": reference.text,
+            "prompt_lang": prompt_lang,
+            "top_k": int(options.get("top_k", 15)),
+            "top_p": float(options.get("top_p", 0.9)),
+            "temperature": float(options.get("temperature", 1.0)),
+            "text_split_method": "cut0",
+            "batch_size": 1,
+            "speed_factor": config.speed,
+            "return_fragment": False,
+            "fragment_interval": 0.12,
+            "repetition_penalty": float(options.get("repetition_penalty", 1.35)),
+            "sample_steps": int(options.get("steps", 16)),
+            "super_sampling": False,
+        }
         for attempt in range(attempts):
-            steps = min(64, base_steps + attempt * 8)
-            request = {
-                "text": text,
-                "text_lang": text_lang,
-                "ref_audio_path": str(reference.audio),
-                "prompt_text": reference.text or "",
-                "prompt_lang": prompt_lang,
-                "top_k": int(options.get("top_k", 15)),
-                "top_p": float(options.get("top_p", 0.9)),
-                "temperature": float(options.get("temperature", 1.0)),
-                "text_split_method": "cut0",
-                "batch_size": 1,
-                "speed_factor": config.speed,
-                "return_fragment": False,
-                "fragment_interval": 0.3,
-                "seed": int(options.get("seed", -1)),
-                "parallel_infer": True,
-                "repetition_penalty": float(
-                    options.get("repetition_penalty", 1.35)
-                ),
-                "sample_steps": steps,
-                "super_sampling": False,
-            }
-            try:
-                with _at_tree(self.tree):
-                    result = tts.run(request)
-                    samples, rate = _collect(result)
-            except Exception as error:
-                logger.warning("attempt %d failed: %s", attempt + 1, error)
-                continue
-            seconds = audio.duration(samples, rate)
-            level = audio.peak(samples)
-            usable = seconds >= need and level >= 3000 / 32768
-            logger.info(
-                "part %.1fs / need %.1fs, peak %.3f, steps %d%s",
-                seconds,
-                need,
-                level,
-                steps,
-                "" if usable else " (retry)",
-            )
-            if usable:
-                return samples, rate
-            if best is None or seconds > audio.duration(best[0], best[1]):
-                best = (samples, rate)
-        if best is not None and audio.peak(best[0]) >= 3000 / 32768:
-            if audio.duration(best[0], best[1]) >= 0.6 * need:
-                return best
+            # The accelerated v2 decoder can emit EOS after a single token.
+            # Its ordinary decoder masks EOS for the first several tokens.
+            accelerated = attempt == 0
+            parts = [text]
+            if attempt and attempt == attempts - 1:
+                parts = _resegment(text, text_lang)
+            rendered = []
+            rate = None
+            for index, part in enumerate(parts):
+                inputs = dict(
+                    request, text=part, parallel_infer=accelerated,
+                    use_cuda_graph=accelerated, use_flash_attention=accelerated,
+                    seed=-1 if seed == -1 else (seed + attempt + index) % (2**32),
+                )
+                try:
+                    with _at_tree(self.tree):
+                        samples, sr = _collect(tts.run(inputs))
+                except Exception as error:
+                    # Retrying configuration, file or model errors wastes the
+                    # whole budget. Only short or silent takes are recoverable.
+                    raise BackendError(f"{type(error).__name__}: {error}") from error
+                if rate is not None and sr != rate:
+                    raise BackendError("inconsistent sample rates within a phrase")
+                rate = sr
+                if not _usable(samples, sr, part, config.speed):
+                    break
+                rendered.append(samples)
+            else:
+                return (rendered[0] if len(rendered) == 1 else np.concatenate(rendered)), rate
         return None
 
     def render(
@@ -402,53 +450,70 @@ class GptSovitsBackend:
     ) -> tuple:
         """Synthesise one part. Returns (float32 mono, sample rate)."""
         with self._lock:
-            tts = self._build()
             gpt, sovits = self.weight_pair(voice, config.version, config.model)
             if not gpt.is_file() or not sovits.is_file():
                 raise BackendError(f"weights not found: {gpt} / {sovits}")
 
-            options = self.options
-            attempts = max(1, int(options.get("retries", 3)))
-            base_steps = int(options.get("steps", 16))
-
-            self._activate(tts, gpt, sovits)
-            result = self._attempt(
-                tts,
-                text=text,
-                text_lang=text_lang,
-                reference=reference,
-                prompt_lang=prompt_lang,
-                config=config,
-                base_steps=base_steps,
-                attempts=attempts,
-            )
-            if result is not None:
-                return result
-
-            # Fine-tuned GPT checkpoints can collapse to a short EOS take on
-            # unseen text. The fine-tuned SoVITS carries the timbre, while the
-            # stock GPT carries much more stable prosody, so retry the line with
-            # that hybrid pair before giving up.
-            stock_gpt = self.tree / STOCK_GPT
-            if config.model != "pretrained" and Path(gpt) != stock_gpt:
-                logger.warning(
-                    "fine-tuned GPT produced no usable take; retrying with "
-                    "stock GPT + fine-tuned SoVITS"
-                )
-                self._activate(tts, stock_gpt, sovits)
+            tts = self._build((gpt, sovits))
+            # Only switch the GPT component if ordinary decoding also failed.
+            candidates = [gpt]
+            stock = self.tree / STOCK_GPT
+            if gpt != stock and stock.is_file():
+                candidates.append(stock)
+            for checkpoint in candidates:
+                if checkpoint != gpt:
+                    logger.warning("retrying with stock GPT and the selected SoVITS weights")
+                self._activate(tts, checkpoint, sovits)
                 result = self._attempt(
-                    tts,
-                    text=text,
-                    text_lang=text_lang,
-                    reference=reference,
-                    prompt_lang=prompt_lang,
-                    config=config,
-                    base_steps=max(24, base_steps),
-                    attempts=attempts,
+                    tts, text=text, text_lang=text_lang, reference=reference,
+                    prompt_lang=prompt_lang, config=config,
                 )
                 if result is not None:
                     return result
-            raise BackendError("no usable audio after retries")
+            raise BackendError("speech was silent or too short after all attempts")
+
+
+def _usable(samples: np.ndarray, rate: int, text: str, speed: float) -> bool:
+    """Ignore edge silence and cap the contribution of internal pauses."""
+    if not samples.size or rate <= 0:
+        return False
+    # A click before a long silence must not make a few closing syllables
+    # count as the entire clause. Allow normal short pauses between words.
+    frame = max(1, round(rate * 0.02))
+    peaks = np.maximum.reduceat(np.abs(samples), np.arange(0, len(samples), frame))
+    level = float(peaks.max())
+    if not np.isfinite(level) or level < 0.01:
+        return False
+    active = np.flatnonzero(peaks >= level * 0.02)
+    gaps = (np.diff(active) - 1) * frame
+    end = min((active[-1] + 1) * frame, len(samples))
+    span = (end - active[0] * frame - np.maximum(gaps - 0.2 * rate, 0).sum()) / rate
+    # Short interjections and individual letters need less than the old 0.5 s
+    # floor, which included a 0.3 s pause. Keep the estimated floor for prose.
+    need = speech.estimate_seconds(text, minimum=0.16) / speed
+    if span < need:
+        logger.warning("speech span %.2fs below %.2fs; peak %.3f", span, need, level)
+        return False
+    return True
+
+
+def _resegment(text: str, lang: str) -> list[str]:
+    """One bounded split for a failed take. Keep both halves or neither."""
+    middle = len(text) // 2
+    cuts = [i + 1 for i, c in enumerate(text) if c in speech.CLAUSES + speech.TERMINALS or c.isspace()]
+    cuts = [i for i in cuts if any(c.isalnum() for c in text[:i]) and any(c.isalnum() for c in text[i:])]
+    if cuts:
+        cut = min(cuts, key=lambda i: abs(i - middle))
+    elif (
+        speech.count_cjk(text[:middle]) >= 4
+        and speech.count_cjk(text[middle:]) >= 4
+        and speech.count_cjk(text[middle - 1:middle + 1]) == 2
+    ):
+        # Keep at least four syllabic characters on each side, ignoring punctuation.
+        cut = middle
+    else:
+        return [text]
+    return [speech.close_sentence(half.strip(), lang) for half in (text[:cut], text[cut:])]
 
 
 def _samples(value) -> np.ndarray:
@@ -459,29 +524,33 @@ def _samples(value) -> np.ndarray:
     """
     data = np.asarray(value)
     if np.issubdtype(data.dtype, np.integer):
-        data = data.astype(np.float32) / 32768.0
+        data = data.astype(np.float32)
+        data /= 32768.0
     else:
         data = data.astype(np.float32)
-    return np.clip(data, -1.0, 1.0)
+        if not np.isfinite(data).all():
+            raise BackendError("non-finite GPT-SoVITS samples")
+    return np.clip(data, -1.0, 1.0, out=data)
 
 
 def _collect(result) -> tuple:
     """Accept both a (rate, samples) pair and the generator GPT-SoVITS returns."""
     if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], (int, float)):
-        rate, samples = int(result[0]), _samples(result[1])
-        return audio.to_mono(samples), rate
+        result = (result,)
 
     pieces: list = []
     rate = 0
     for piece in result:
         if not isinstance(piece, tuple) or len(piece) != 2:
-            continue
+            raise BackendError("invalid GPT-SoVITS audio fragment")
         piece_rate, piece_samples = int(piece[0]), _samples(piece[1])
-        rate = piece_rate or rate
-        pieces.append(piece_samples)
+        if piece_rate <= 0 or (rate and rate != piece_rate):
+            raise BackendError("inconsistent GPT-SoVITS sample rates")
+        rate = piece_rate
+        pieces.append(audio.to_mono(piece_samples))
     if not pieces:
         raise BackendError("backend returned no audio")
-    return audio.to_mono(np.concatenate(pieces)), rate or 32000
+    return (pieces[0] if len(pieces) == 1 else np.concatenate(pieces)), rate
 
 
 BACKEND = GptSovitsBackend
