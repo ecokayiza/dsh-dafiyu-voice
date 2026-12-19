@@ -3,6 +3,8 @@ from __future__ import annotations
 import socket
 import threading
 
+import pytest
+
 from src import protocol
 from src.server import Server
 
@@ -100,8 +102,26 @@ def test_malformed_request_gets_an_error_reply():
         reply = protocol.decode(remote.recv(65536))
         assert reply["ok"] is False
         assert "not JSON" in reply["error"]
+        assert reply["protocol"] == 2 and reply["version"]
         thread.join(2)
     finally:
         local.close()
         remote.close()
+
+
+@pytest.mark.parametrize("fields", [{}, {"protocol": 1}, {"protocol": 2, "payload": []}])
+def test_invalid_envelopes_are_rejected_before_dispatch(fields):
+    engine = FakeEngine()
+    server = Server(engine, 0)
+    local, remote = socket.socketpair()
+    with local, remote:
+        thread = _serve_one(server, local)
+        remote.sendall(protocol.encode({"method": "shutdown", **fields}))
+        remote.settimeout(2)
+        reply = protocol.decode(remote.recv(65536))
+        thread.join(2)
+    assert not reply["ok"]
+    assert reply["protocol"] == 2 and reply["version"]
+    assert not server._stop.is_set()
+    assert engine.seen == []
 

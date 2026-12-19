@@ -76,12 +76,13 @@ class F5Backend:
         self.options = dict(options or {})
         self.python = python or sys.executable
         self._process: subprocess.Popen | None = None
+        self._ready = False
         self._lock = threading.Lock()
         self._log = None
 
     @property
     def loaded(self) -> bool:
-        return self._process is not None and self._process.poll() is None
+        return self._ready and self._process is not None and self._process.poll() is None
 
     # ------------------------------------------------------------------ checks
 
@@ -105,13 +106,14 @@ class F5Backend:
         return []
 
     def warm(self) -> None:
-        self._request({"op": "warm"})
+        self._request({"op": "warm", "device": self.device, "model": self.options.get("model")})
 
     # ------------------------------------------------------------------ worker
 
     def _start(self):
         if self.loaded:
             return
+        self.close()
         worker = Path(__file__).with_name("_f5_tts_worker.py")
         environment = os.environ.copy()
         environment["HF_HOME"] = str(self.root)
@@ -136,6 +138,7 @@ class F5Backend:
                 env=environment,
             )
         except OSError as error:
+            self.close()
             raise BackendError(f"cannot start F5 worker: {error}") from error
 
     def _request(self, payload: dict) -> dict:
@@ -160,6 +163,7 @@ class F5Backend:
                 raise BackendError(f"unreadable F5 reply: {line[:200]!r}") from error
             if not reply.get("ok"):
                 raise BackendError(str(reply.get("error") or "F5 failed"))
+            self._ready = True
             return reply
 
     # ------------------------------------------------------------------- audio
@@ -174,13 +178,15 @@ class F5Backend:
         voice: Voice,
         config: Config,
     ):
+        if config.model == "finetuned":
+            raise BackendError("f5-tts currently supports zero-shot voices only")
         if not reference.exists:
             raise BackendError(f"reference audio missing: {reference.audio}")
         root = self.engine_root or Path.cwd()
         out = root / "work" / "f5" / f"{uuid.uuid4().hex}.wav"
         out.parent.mkdir(parents=True, exist_ok=True)
-        reply = self._request(
-            {
+        try:
+            self._request({
                 "op": "say",
                 "text": text,
                 "ref_file": str(reference.audio),
@@ -191,12 +197,13 @@ class F5Backend:
                 "cfg": float(self.options.get("cfg", 2.0)),
                 "device": self.device,
                 "model": self.options.get("model", "F5TTS_v1_Base"),
-            }
-        )
-        samples, rate = audio.load_wav(reply["path"])
-        return samples, rate
+            })
+            return audio.load_wav(out)
+        finally:
+            out.unlink(missing_ok=True)
 
     def close(self) -> None:
+        self._ready = False
         process, self._process = self._process, None
         if process is not None:
             try:

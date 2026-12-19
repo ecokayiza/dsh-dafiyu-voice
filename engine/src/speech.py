@@ -73,9 +73,9 @@ def split_parts(text: str, min_chars: int = 12, max_chars: int = 26) -> list[str
 
     sentences: list[str] = []
     buffer = ""
-    for char in cleaned:
+    for index, char in enumerate(cleaned):
         buffer += char
-        if char in TERMINALS:
+        if char in TERMINALS or (char == "." and cleaned[index + 1:index + 2].isspace()):
             sentences.append(buffer.strip())
             buffer = ""
     if buffer.strip():
@@ -97,19 +97,20 @@ def split_parts(text: str, min_chars: int = 12, max_chars: int = 26) -> list[str
 
     merged: list[str] = []
     for clause in clauses:
+        separator = " " if merged and _ALPHA.match(clause) else ""
         if (
             merged
             and (len(merged[-1]) < min_chars or len(clause) < min_chars)
-            and len(merged[-1]) + len(clause) <= max_chars
+            and len(merged[-1]) + len(separator) + len(clause) <= max_chars
         ):
-            merged[-1] += clause
+            merged[-1] += separator + clause
         else:
             merged.append(clause)
 
     parts: list[str] = []
     for clause in merged:
         parts.extend(_hard_split(clause, max_chars) if len(clause) > max_chars else [clause])
-    return [part for part in parts if part]
+    return [part for part in parts if any(char.isalnum() for char in part)]
 
 
 def language_runs(text: str) -> list[tuple[str, str]]:
@@ -200,7 +201,7 @@ def close_sentence(text: str) -> str:
     cleaned = text.strip()
     if not cleaned:
         return ""
-    if cleaned[-1] in TERMINALS:
+    if cleaned[-1] in TERMINALS or cleaned.endswith("."):
         return cleaned
     if cleaned[-1] in CLAUSES:
         cleaned = cleaned[:-1].rstrip()

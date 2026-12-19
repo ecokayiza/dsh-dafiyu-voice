@@ -72,3 +72,14 @@ def test_stats_shape():
     assert stats["lang"] == "zh"
     assert stats["chars"] > 0
 
+
+def test_english_boundaries_preserve_spaces_and_decimals():
+    assert speech.split_parts("Hi! Test 2.5. Done.") == ["Hi! Test 2.5. Done."]
+    assert speech.close_sentence("Done.") == "Done."
+    assert speech.split_parts("Hello there. Next line.", 4, 16) == ["Hello there.", "Next line."]
+
+
+def test_punctuation_never_becomes_an_extra_inference():
+    assert speech.split_parts("?! ...") == []
+    assert speech.split_parts("12345678。", 4, 8) == ["12345678"]
+

@@ -5,17 +5,18 @@
  *
  *   node test/probe.mjs
  */
+import { checkClient } from './client.mjs'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const source = join(here, '..', 'lib')
-const temporary = join(here, '.probe')
-rmSync(temporary, { recursive: true, force: true })
-mkdirSync(temporary, { recursive: true })
+const parent = join(here, '.probe')
+mkdirSync(parent, { recursive: true })
+const temporary = mkdtempSync(join(parent, 'run-'))
 writeFileSync(join(temporary, 'package.json'), '{"type":"module"}\n')
 
 const shim = `
@@ -61,6 +62,7 @@ for (const name of ['config.js', 'engine.js', 'fs.js', 'index.js', 'persona.js',
 
 const mod = await import(pathToFileURL(join(temporary, 'index.js')).href)
 
+const { EngineSession, ensureEngine, stopEngine, pythonFor } = await import(pathToFileURL(join(temporary, 'engine.js')).href)
 const routes = []
 const effects = []
 const tools = []
@@ -79,7 +81,11 @@ const connection = {
   },
 }
 
-let editorOverride = { engine, autoStart: false, port: 19792 }
+const reservation = createServer()
+await new Promise((resolve) => reservation.listen(0, '127.0.0.1', resolve))
+const port = reservation.address().port
+await new Promise((resolve) => reservation.close(resolve))
+let editorOverride = { engine, autoStart: false, port }
 const editor = {
   configuration() {
     return [{
@@ -133,6 +139,7 @@ const check = (name, ok, detail = '') => {
 }
 
 check('plugin name', mod.name === 'dafiyu-voice', mod.name)
+check('exposes settings schema', mod.Config({}).port === 8792)
 check('effects', effects.includes('dafiyu-voice.tool()') && effects.includes('dafiyu-voice.prompt()'), effects.join(', '))
 check('persona is dynamic', prompt?.name === 'voice:dafiyu-voice' && typeof prompt?.text === 'function')
 check('route registered', routes.length === 1 && routes[0].path === '/api/dafiyu-voice/voice', routes[0]?.path)
@@ -150,11 +157,13 @@ const post = async (payload) => {
 
 const read = await post({ method: 'settings.get', payload: {} })
 check('settings.get ok', read.result?.ok === true, JSON.stringify(read.result?.error || ''))
-check('settings.get port', read.result?.value?.settings?.port === 19792, String(read.result?.value?.settings?.port))
+check('settings.get port', read.result?.value?.settings?.port === port, String(read.result?.value?.settings?.port))
 check('settings.get editable', read.result?.value?.editable === true)
 check('settings.get engine', read.result?.value?.root === engine, read.result?.value?.root)
 check('settings.get engine source', read.result?.value?.engine_source === true)
 check('engine tree created', existsSync(join(engine, 'voices')) && existsSync(join(engine, 'models')))
+
+await checkClient(check, read.result.value)
 
 const write = await post({ method: 'settings.save', payload: { volume: 0.8, speed: 1.2, persona: '测试人设' } })
 check('settings.save ok', write.result?.ok === true, JSON.stringify(write.result?.error || ''))
@@ -171,6 +180,20 @@ check(
   external.result?.value?.settings?.volume === 0.66,
   String(external.result?.value?.settings?.volume),
 )
+
+check('external profile syncs to disk', JSON.parse(readFileSync(join(engine, 'config.json'))).volume === 0.66)
+editorOverride = { ...editorOverride, persona: 'updated externally' }
+check('external persona refresh', prompt.text() === 'updated externally')
+const colliding = await post({ method: 'settings.save', payload: { subtitlePort: port } })
+check('same port rejected before profile edit', !colliding.result.ok && editorOverride.subtitlePort !== port)
+const invalid = await post({ method: 'settings.save', payload: { modelBackend: '../bad', modelOptions: {}, speed: 2 } })
+check('invalid adapter rejected before profile edit', !invalid.result.ok && editorOverride.speed === 1.2)
+const interpreter = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
+const python = join(engine, 'env', interpreter)
+mkdirSync(dirname(python), { recursive: true })
+writeFileSync(python, '')
+check('discovers engine/env', pythonFor({ engine }) === python)
+check('resolves relative interpreter under engine', pythonFor({ engine, python: `env/${interpreter}` }) === python)
 
 const modelWrite = await post({
   method: 'settings.save',
@@ -189,6 +212,11 @@ check(
   modelPath,
 )
 
+utimesSync(modelPath, 100000, 100000)
+const oldStamp = statSync(modelPath).mtimeMs
+await post({ method: 'settings.save', payload: { modelBackend: 'gpt-sovits', modelOptions: { seed: 7, steps: 20 } } })
+check('unchanged adapter values keep the warm model', statSync(modelPath).mtimeMs === oldStamp)
+
 const bad = await post({ method: 'settings.save', payload: { engine: '' } })
 check('empty engine ignored', bad.result?.ok === true && bad.result?.value?.root === engine, bad.result?.value?.root)
 
@@ -198,36 +226,52 @@ check('daemon.status down', status.result?.value?.listening === false)
 
 // A fake engine that holds the speak reply for a while: the tool must return
 // the queue acknowledgement before that reply arrives.
+const spoken = []
+let peerRoot = engine
+let peerProtocol = 2
 const fakeEngine = createServer((socket) => {
   socket.setEncoding('utf8')
   let buffer = ''
   socket.on('data', (chunk) => {
     buffer += chunk
     if (!buffer.includes('\n')) return
+    const request = JSON.parse(buffer)
+    const reply = (result) => socket.end(JSON.stringify({
+      protocol: peerProtocol, version: 'test', root: peerRoot, ...result,
+    }) + '\n')
+    if (request.method === 'warm') return reply({ ok: false, error: 'failed to load model' })
+    if (request.method !== 'speak') return reply({ ok: true, voices: [], voice_errors: [] })
+    spoken.push(request.payload)
     setTimeout(() => {
       if (socket.destroyed) return
       const failed = buffer.includes('bg-fail')
-      socket.write(`${JSON.stringify({
-        protocol: 2,
-        version: 'test',
-        ...(failed
-          ? { ok: false, error: 'fake synthesis failure' }
-          : { ok: true, path: 'out/test.wav', dur: 0.1, engine: 'fake' }),
-      })}\n`)
-      socket.end()
+      reply(failed
+        ? { ok: false, error: 'fake synthesis failure' }
+        : { ok: true, path: 'out/test.wav', dur: 0.1, engine: 'fake' })
     }, 600)
   })
 })
-await new Promise((resolve) => fakeEngine.listen(19792, '127.0.0.1', resolve))
+await new Promise((resolve) => fakeEngine.listen(port, '127.0.0.1', resolve))
 try {
+  const warm = await post({ method: 'daemon.warm' })
+  check('warm failure reaches the user', !warm.result.ok && warm.result.error.message === 'failed to load model')
+  peerRoot = join(temporary, 'different-engine')
+  const conflict = await post({ method: 'voice.test', payload: { text: 'wrong workspace' } })
+  check('different workspace never receives speech', !conflict.result.ok && !spoken.length)
+  peerRoot = engine
+  peerProtocol = 1
+  const mismatch = await post({ method: 'daemon.status' })
+  check('old daemon is not ready', !mismatch.result.value.listening && /protocol 1/.test(mismatch.result.value.connection_error))
+  peerProtocol = 2
   const startedAt = Date.now()
   const queued = await tools[0].execute({ text: '异步测试', lang: 'zh' })
   const elapsed = Date.now() - startedAt
   check('speak tool returns before synthesis', queued?.ok === true && queued?.queued === true && elapsed < 400, `${elapsed}ms`)
   await new Promise((resolve) => setTimeout(resolve, 800))
 
-  await tools[0].execute({ text: 'bg-fail', lang: 'zh' })
+  await tools[0].execute({ text: 'bg-fail' })
   await new Promise((resolve) => setTimeout(resolve, 800))
+  check('explicit and automatic languages', spoken[0]?.lang === 'zh' && spoken[1]?.lang === 'auto')
   const failed = await post({ method: 'settings.get', payload: {} })
   check(
     'background speak failure is visible',
@@ -240,6 +284,15 @@ try {
 
 const unknown = await post({ method: 'nope', payload: {} })
 check('unknown method rejected', unknown.result?.ok === false && unknown.result?.error?.code === 'dafiyu-voice/bad-request')
+
+const blocked = join(temporary, 'blocked')
+mkdirSync(join(blocked, 'src'), { recursive: true })
+writeFileSync(join(blocked, 'src', '__init__.py'), '')
+writeFileSync(join(blocked, 'voices'), 'not a directory')
+const blockedSave = await post({ method: 'settings.save', payload: { engine: blocked } })
+const recover = await post({ method: 'settings.get' })
+check('failed disk sync leaves the page editable', !blockedSave.result.ok && recover.result.value?.editable
+  && Boolean(recover.result.value?.sync_error) && Boolean(prompt.text()))
 
 const missingEngine = join(temporary, 'missing-engine')
 const missing = await post({ method: 'settings.save', payload: { engine: missingEngine } })
@@ -278,7 +331,11 @@ check(
 
 // A Python venv uses a launcher process on Windows. Stopping the engine must
 // take its server child down too, or the next start inherits an occupied port.
-const { stopEngine } = await import(pathToFileURL(join(temporary, 'engine.js')).href)
+const session = new EngineSession()
+const start = ensureEngine({ engine, port, python: missingPython }, session)
+session.stop()
+const aborted = await start.catch((error) => error.name)
+check('dispose cancels an in-flight start', aborted === 'AbortError' && session.children.size === 0)
 const treeDir = join(temporary, 'tree')
 mkdirSync(treeDir, { recursive: true })
 const grandchildPidFile = join(treeDir, 'grandchild.pid')
@@ -313,7 +370,7 @@ check(
 
 if (process.env.DAFIYU_E2E) {
   const { effectiveConfig } = await import(pathToFileURL(join(temporary, 'config.js')).href)
-  const { ensureEngine, ask } = await import(pathToFileURL(join(temporary, 'engine.js')).href)
+  const { ask } = await import(pathToFileURL(join(temporary, 'engine.js')).href)
   const e2e = effectiveConfig({
     engine: process.env.DAFIYU_E2E_ENGINE,
     python: process.env.DAFIYU_E2E_PYTHON,
@@ -323,7 +380,7 @@ if (process.env.DAFIYU_E2E) {
     play: false,
     autoStart: false,
   })
-  const tracked = new Set()
+  const tracked = new EngineSession()
   try {
     const started = await ensureEngine(e2e, tracked, { waitMs: 60000 })
     const state = await ask(e2e.port, 'status', {}, 10000)
@@ -331,7 +388,7 @@ if (process.env.DAFIYU_E2E) {
     const spoken = await ask(e2e.port, 'speak', { text: '你好，测试。', play: false }, 180000)
     check('e2e speak', spoken.ok === true && spoken.engine === 'gpt-sovits', `${spoken.dur}s ${spoken.path}`)
   } finally {
-    for (const child of tracked) child.kill()
+    tracked.stop()
   }
 }
 

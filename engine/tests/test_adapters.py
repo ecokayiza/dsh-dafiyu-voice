@@ -33,3 +33,12 @@ def test_adapter_construction_does_not_import_heavy_model_code(tmp_path):
     )
     assert adapter.name == "gpt-sovits"
     assert adapter.loaded is False
+
+
+def test_f5_warm_uses_the_selected_device_and_model(tmp_path, monkeypatch):
+    adapter = create("f5-tts", engine_root=ENGINE, model_root=tmp_path,
+                     device="cpu", options={"model": "configured"})
+    requests = []
+    monkeypatch.setattr(adapter, "_request", requests.append)
+    adapter.warm()
+    assert requests == [{"op": "warm", "device": "cpu", "model": "configured"}]

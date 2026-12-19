@@ -22,7 +22,7 @@ export const Config = z.object({
   engine: z.string().default(DEFAULT_ENGINE)
     .description('Engine project folder: code, models, voices, config and output'),
   python: z.string().default('')
-    .description('Interpreter override; empty tries <engine>/env-gsv, then python on PATH'),
+    .description('Interpreter override; empty tries env-gsv, .venv, env, then python on PATH'),
 
   port: z.natural().default(8792).description('Engine TCP port'),
   subtitlePort: z.natural().default(8793)
@@ -154,8 +154,8 @@ export function sanitizeSettings(base, patch) {
   if (Object.hasOwn(patch, 'device') && DEVICES.includes(String(patch.device))) {
     next.device = String(patch.device)
   }
-  if (Object.hasOwn(patch, 'play')) next.play = Boolean(patch.play)
-  if (Object.hasOwn(patch, 'autoStart')) next.autoStart = Boolean(patch.autoStart)
+  if (typeof patch.play === 'boolean') next.play = patch.play
+  if (typeof patch.autoStart === 'boolean') next.autoStart = patch.autoStart
   if (Object.hasOwn(patch, 'persona') && typeof patch.persona === 'string' && patch.persona.trim()) {
     next.persona = patch.persona
   }

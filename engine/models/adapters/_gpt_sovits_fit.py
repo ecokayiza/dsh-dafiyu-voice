@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,12 @@ def fit(
 
     runner = python or sys.executable
     environment = _environment(tree)
+    gpt_dir = tree / "GPT_weights_v2"
+    sovits_dir = tree / "SoVITS_weights_v2"
+    gpt_dir.mkdir(exist_ok=True)
+    sovits_dir.mkdir(exist_ok=True)
+    gpt_before = _checkpoints(gpt_dir, voice_id, r"-e\d+\.ckpt")
+    sovits_before = _checkpoints(sovits_dir, voice_id, r"_e\d+_s\d+\.pth")
     subprocess.run(
         [runner, "-s", "GPT_SoVITS/s2_train.py", "--config", str(s2_config)],
         cwd=tree,
@@ -90,11 +97,11 @@ def fit(
         check=True,
     )
 
-    gpt = _newest(tree / "GPT_weights_v2", ".ckpt")
-    sovits = _newest(tree / "SoVITS_weights_v2", ".pth")
+    gpt = _newest_changed(gpt_before, _checkpoints(gpt_dir, voice_id, r"-e\d+\.ckpt"))
+    sovits = _newest_changed(sovits_before, _checkpoints(sovits_dir, voice_id, r"_e\d+_s\d+\.pth"))
     if gpt is None or sovits is None:
         raise WorkspaceError(
-            f"training finished but no weights were found under {tree} "
+            f"training finished but no new weight pair for {voice_id!r} was found under {tree} "
             "(GPT_weights_v2 / SoVITS_weights_v2)"
         )
     target = voice.root / "weights" / "v2"
@@ -211,13 +218,16 @@ def _environment(tree: Path) -> dict[str, str]:
     return environment
 
 
-def _newest(directory: Path, suffix: str) -> Path | None:
-    if not directory.is_dir():
-        return None
-    candidates = sorted(
-        (path for path in directory.iterdir() if path.suffix == suffix and path.is_file()),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    return candidates[0] if candidates else None
+def _checkpoints(directory: Path, voice_id: str, suffix: str) -> dict[Path, int]:
+    pattern = re.compile(re.escape(voice_id) + suffix)
+    return {
+        path: path.stat().st_mtime_ns
+        for path in directory.iterdir()
+        if pattern.fullmatch(path.name) and path.is_file()
+    }
+
+
+def _newest_changed(before: dict[Path, int], after: dict[Path, int]) -> Path | None:
+    changed = (path for path, stamp in after.items() if before.get(path) != stamp)
+    return max(changed, key=after.get, default=None)
 

@@ -50,7 +50,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install -e .
 ```
 
-引擎自身只依赖 `numpy` 和 `soundfile`。真正合成还需要所选后端的依赖，例如 `torch` 和 GPT-SoVITS 的运行环境。可以直接安装到同一个 `.venv`，也可以在插件的「模型专用解释器」中指向已有的环境。
+引擎自身只依赖 `numpy` 和 `soundfile`。使用 GPT-SoVITS 时，启动引擎的 Python 还需安装 `torch` 和 GPT-SoVITS 推理依赖。F5-TTS 可单独指定「模型专用解释器」。
 
 ### 3. 准备模型
 
@@ -99,7 +99,7 @@ cd engine
 | 模型版本 | `auto`、`finetuned` 或 `pretrained` |
 | 运行设备 | `cuda` 或 `cpu` |
 
-保存后点 **启动引擎**，再用页面底部的 **试听** 检查。试听会走和 `speak` 工具相同的合成路径；改了设置后需要先保存。
+保存后点 **启动引擎**，再用「音色」下方的 **试听** 检查。试听会走和 `speak` 工具相同的合成路径；改了设置后需要先保存。
 
 ### 6. 在会话里使用
 
@@ -120,6 +120,7 @@ cd engine
 
 ## 文档
 
+- [模块索引](docs/architecture.md) 和 [维护记录](docs/handoff.md)
 - [架构与兼容契约](engine/docs/ARCHITECTURE.md)：插件、引擎和可移植音色的边界与协议
 - [声音克隆工作流](engine/docs/VOICE_CLONING.md)：参考音频、零样本、微调、音色包
 - [新增模型适配器](engine/docs/ADDING_A_MODEL.md)：`OPTIONS`、worker、训练能力

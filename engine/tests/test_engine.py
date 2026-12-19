@@ -43,6 +43,7 @@ def test_status_ping_and_unknown_method_carry_the_wire_contract(workspace, voice
     assert ping["ok"] is True
     assert ping["protocol"] == 2
     assert ping["version"]
+    assert ping["root"] == str(workspace.root)
 
     status = engine.handle({"method": "status", "payload": {}})
     assert status["ok"] is True
@@ -215,4 +216,21 @@ def test_config_changes_on_disk_are_reloaded(workspace, voice, monkeypatch):
     workspace.save_config(changed)
     engine.sync()
     assert engine.config.volume == 0.2
+
+
+def test_missing_transcript_prevents_false_ready_and_warm(workspace, voice, monkeypatch):
+    backend = FakeBackend()
+    monkeypatch.setattr(engine_module, "create", lambda *args, **kwargs: backend)
+    manifest = voice.root / "voice.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["samples"]["zh"]["text"] = " "
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    engine = VoiceEngine(workspace.root)
+    try:
+        assert not engine.status()["voice"]["ready"]
+        reply = engine.handle({"method": "warm"})
+        assert not reply["ok"] and "transcript" in reply["error"]
+        assert not backend.warmed
+    finally:
+        engine.close()
 

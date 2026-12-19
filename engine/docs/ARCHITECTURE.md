@@ -10,7 +10,7 @@ plugin  ── 只认识 engine 目录 ──►  engine  ── 读取 ──�
    └── speak / settings / status      └── models/adapters/<name>.py + models/<name>/
 ```
 
-- **plugin 是 Harness 侧的外壳**：设置页、`speak` 工具、进程生命周期、系统提示词。它不导入 Python，不读 `voice.json`，不解析 `.ckpt` / `.pth`。
+- **plugin 是 Harness 侧的外壳**：设置页、`speak` 工具、进程生命周期、系统提示词。引擎离线时可读取 `voice.json` 展示音色列表。模型和权重由 Python 加载。
 - **engine 是本地服务**：协议、配置、分句、播放、字幕、训练编排和适配器加载。它不知道 Harness 的 UI 长什么样。
 - **voice 是数据包**：参考音频、逐字稿、可选微调权重、可选数据集。复制一个目录就是一次 release。
 - **model 是推理实现 + 模型树**：`models/adapters/<name>.py` 声明能力和参数，`models/<name>/` 放权重。新增模型不改 `src/`。
@@ -78,14 +78,14 @@ dsh-dafiyu-voice/
 
 | 方法 | 作用 |
 | --- | --- |
-| `ping` | 存活探测，返回 pid 和协议版本 |
+| `ping` | 存活探测，返回 pid、引擎根目录和协议版本 |
 | `status` | 配置、voice、适配器、模型参数、缺失项、字幕端口 |
 | `warm` | 预加载当前模型 |
 | `speak` | 合成一句并可选播放 |
 | `model.save` | 保存某个适配器的模型参数 |
 | `shutdown` | 让服务退出（插件 dispose 时也可直接 kill 子进程） |
 
-`protocol` 不匹配时插件会明确报错，而不是误连到旧的 `gsv_server.py`。
+服务端检查每个非空请求的 `protocol` 和 `payload`。插件发送语音前用 `ping` 核对引擎目录，旧版协议 2 引擎通过 `status` 提供目录。
 
 ### 2.2 engine → voice：`voice.json`
 
@@ -212,7 +212,7 @@ DSH 会话
                       └─ SubtitleFeed.publish() → 8793
 ```
 
-`speak` 工具把这一行放进插件的后台队列后立刻返回，模型不会被合成阻塞；上面的调用链在队列里按请求顺序串行执行。
+`speak` 工具把这一行放进插件的后台队列后立刻返回，模型不会被合成阻塞；后台按顺序处理。播放线程收到句尾标记后清空字幕并通知下一句。合成完成时，最后一段音频可能还在播放。
 
 设置页保存时：
 
@@ -248,7 +248,7 @@ zip 顶层是 `dafiyu/`，解压到另一台机器的 `engine/voices/` 即可。
 ## 6. 生命周期与失败处理
 
 - 插件启用：写配置，按 `autoStart` 拉起引擎；引擎空闲 `--idle-timeout` 后退出。
-- 插件 dispose：kill 自己启动的子进程，清理 tracked 集合。
+- 卸载插件或切换进程设置时，`EngineSession.stop()` 取消待处理请求并停止本插件启动的子进程。
 - 旧进程占端口：`ask()` 先检查 `protocol`，不匹配就报 “stop the old voice daemon”。
 - 模型缺失：`status.backend.missing` 和 `doctor` 都会列出路径，页面显示黄色提示。
 - 音频不可用：适配器抛 `BackendError`，`speak` 返回 `ok:false`，不会静默播放半截。
@@ -257,7 +257,7 @@ zip 顶层是 `dafiyu/`，解压到另一台机器的 `engine/voices/` 即可。
 
 1. **不要**在 `src/` 里 import 具体模型或写模型分支。
 2. **不要**把模型参数加回全局 `Config`；加到适配器的 `OPTIONS`。
-3. **不要**让插件读 `voice.json` 或权重文件；通过 engine 的 `status` / `voices` 方法。
+3. 引擎在线时使用 `status` 中的音色信息。离线读取清单只用于展示。
 4. **要**在适配器的 `check()` 里返回人类可读的缺失项。
 5. **要**为新的 `OPTIONS` 写测试；schema 是公开 API。
 6. **要**保持 `protocol` 版本；破坏性变更升版本并更新本文档。

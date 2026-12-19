@@ -6,13 +6,11 @@
  * are spoken in the order they were requested.
  */
 import { existsSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
-import { expandHome } from './config.js'
 import { enginePaths, hasEngineSource } from './fs.js'
-import { speakLine } from './engine.js'
+import { pythonFor, speakLine } from './engine.js'
 
 /** Return a clear error before queueing when the local engine cannot work. */
 function assertSpeakReady(settings) {
@@ -22,23 +20,20 @@ function assertSpeakReady(settings) {
       `Voice engine not found at ${root}. Set the engine folder in the Voice settings page.`,
     )
   }
-  const explicit = expandHome(settings.python || '')
-  if (explicit && /[\\/]/.test(explicit)) {
-    const interpreter = isAbsolute(explicit) ? explicit : resolve(root, explicit)
-    if (!existsSync(interpreter)) {
-      throw new Error(
-        `Python interpreter not found at ${interpreter}. Update it in the Voice settings page.`,
-      )
-    }
+  const interpreter = pythonFor(settings)
+  if (/[\\/]/.test(interpreter) && !existsSync(interpreter)) {
+    throw new Error(
+      `Python interpreter not found at ${interpreter}. Update it in the Voice settings page.`,
+    )
   }
 }
 
 /**
  * @param getSettings - current settings; the page may have saved new ones
- * @param tracked - engine children owned by this plugin
+ * @param getSession - current engine lifetime
  * @param hooks - optional background result callbacks for the host page
  */
-export function createSpeakTool(getSettings, tracked, hooks = {}) {
+export function createSpeakTool(getSettings, getSession, hooks = {}) {
   let queue = Promise.resolve()
 
   return defineTool({
@@ -58,7 +53,7 @@ export function createSpeakTool(getSettings, tracked, hooks = {}) {
       lang: {
         type: 'string',
         enum: ['zh', 'ja', 'en', 'auto'],
-        description: 'Language of the line; defaults to zh. "auto" lets the engine '
+        description: 'Language of the line; defaults to auto. "auto" lets the engine '
           + 'detect it per fragment, which is the right choice for mixed lines.',
       },
     },
@@ -79,20 +74,22 @@ export function createSpeakTool(getSettings, tracked, hooks = {}) {
       }],
     },
     execute: async (args) => {
-      const text = String(args.text ?? '').trim()
+      const text = typeof args.text === 'string' ? args.text.trim() : ''
       if (!text) throw new Error('nothing to say: `text` is empty')
       const settings = getSettings()
       assertSpeakReady(settings)
-      const lang = args.lang || 'zh'
+      const tracked = getSession()
+      const lang = args.lang || 'auto'
       // Chain onto the previous line so requests keep their order and the
       // engine never sees overlapping speak jobs from this session.
       queue = queue
         .then(() => speakLine(settings, tracked, text, lang))
         .then((reply) => {
-          hooks.onSuccess?.(reply)
+          if (!tracked.controller.signal.aborted) hooks.onSuccess?.(reply)
           return reply
         })
         .catch((error) => {
+          if (tracked.controller.signal.aborted) return
           hooks.onError?.(error)
           console.warn('[dafiyu-voice] speak failed:', error instanceof Error ? error.message : String(error))
         })

@@ -171,6 +171,8 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const fieldColumns = 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))'
+
     function Section(props) {
       return React.createElement(
         'section',
@@ -198,7 +200,7 @@ window.__ModuleLoader__.load({
         ),
         React.createElement(
           'div',
-          { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 14 } },
+          { style: { display: 'grid', gridTemplateColumns: fieldColumns, gap: 14 } },
           props.children,
         ),
       )
@@ -244,7 +246,7 @@ window.__ModuleLoader__.load({
                 : 'var(--dsw-alias-state-idle-primary)',
           },
         }),
-        ready ? '已就绪' : warning ? '需检查' : '未运行',
+        ready ? '已就绪' : warning ? '需检查' : tone === 'connected' ? '待加载' : '未运行',
       )
     }
 
@@ -253,7 +255,7 @@ window.__ModuleLoader__.load({
      * adapter's OPTIONS and rendered dynamically in the 模型 section.
      */
     const NUMBERS = [
-      { key: 'port', label: '端口', min: 1024, max: 65535, step: 1, hint: '引擎 TCP 端口。改完保存，下一句会启动新端口的引擎。' },
+      { key: 'port', label: '引擎端口', min: 1, max: 65535, step: 1, hint: '引擎 TCP 端口。改完保存，下一句会启动新端口的引擎。' },
       { key: 'subtitlePort', label: '字幕端口', min: 0, max: 65535, step: 1, hint: '鲸鱼挂件读的本地字幕流；0 关闭。' },
       { key: 'volume', label: '音量', range: [0, 1, 0.05], hint: '播放增益 0 到 1，写出的 wav 保持满电平。' },
       { key: 'speed', label: '语速', min: 0.5, max: 2, step: 0.05, hint: '1.0 是参考音色的语速，调大更急促。' },
@@ -271,6 +273,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState('')
       const [dirty, setDirty] = React.useState(false)
       const [testText, setTestText] = React.useState('你好，我是大肥鱼，今天也在这里陪你。')
+      const [testLang, setTestLang] = React.useState('auto')
       const [testResult, setTestResult] = React.useState(null)
       const [testing, setTesting] = React.useState(false)
 
@@ -282,33 +285,37 @@ window.__ModuleLoader__.load({
         for (const field of STRINGS) next[field] = settings[field] || ''
         next.play = settings.play !== false
         next.autoStart = settings.autoStart !== false
+        next.modelBackend = status?.engine?.model_options?.backend
         next.modelOptions = { ...(status?.engine?.model_options?.values || {}) }
         return next
       }
 
       const load = React.useCallback((signal) => {
-        call(connection, 'settings.get', {}, signal).then((value) => {
+        if (!signal) setBusy('reload')
+        return call(connection, 'settings.get', {}, signal).then((value) => {
+          if (signal?.aborted) return
+          setTestResult(null)
           setState({ phase: 'ready', value })
           setForm(toForm(value.settings, value))
           setDirty(false)
         }).catch((error) => {
           if (signal?.aborted) return
           setState({ phase: 'error', error: error.message })
-        })
+        }).finally(() => { if (!signal) setBusy('') })
       }, [connection])
 
       // Refresh engine/model status without replacing the editable form, so a
       // slow start or test cannot discard edits made while it was pending.
       const refreshStatus = React.useCallback(() => {
-        call(connection, 'settings.get', {}).then((value) => {
+        return call(connection, 'settings.get', {}).then((value) => {
           setState((current) => (current.phase === 'ready' ? { phase: 'ready', value } : current))
           // On a first start the adapter schema only arrives now. Fill the
           // empty model-options form from that schema, without replacing edits
           // the user made to any other field while the engine was starting.
           const resolved = value.engine?.model_options?.values
           if (resolved) {
-            setForm((current) => (current && Object.keys(current.modelOptions || {}).length === 0
-              ? { ...current, modelOptions: { ...resolved } }
+            setForm((current) => (current && current.modelBackend !== value.engine.model_options.backend
+              ? { ...current, modelBackend: value.engine.model_options.backend, modelOptions: { ...resolved } }
               : current))
           }
         }).catch(() => {
@@ -342,12 +349,12 @@ window.__ModuleLoader__.load({
       }
 
       const save = () => {
-        if (!form || busy || testing) return
+        if (!form || busy || testing || !state.value.editable) return
         const invalid = NUMBERS.find((spec) => {
           const raw = form[spec.key]
           if (raw === '' || raw === null || typeof raw === 'undefined') return true
           const numeric = Number(raw)
-          if (!Number.isFinite(numeric)) return true
+          if (!Number.isFinite(numeric) || (spec.step === 1 && !Number.isInteger(numeric))) return true
           const min = spec.range ? spec.range[0] : spec.min
           const max = spec.range ? spec.range[1] : spec.max
           return numeric < min || numeric > max
@@ -356,37 +363,49 @@ window.__ModuleLoader__.load({
           const min = invalid.range ? invalid.range[0] : invalid.min
           const max = invalid.range ? invalid.range[1] : invalid.max
           setMessage({
-            text: `${invalid.label}需要是 ${min} 到 ${max} 之间的数字。`,
+            text: `${invalid.label}需要是 ${min} 到 ${max} 之间的${invalid.step === 1 ? '整数' : '数字'}。`,
             tone: 'error',
           })
+          return
+        }
+        if (Number(form.port) === Number(form.subtitlePort)) {
+          setMessage({ text: '引擎端口和字幕端口不能相同。', tone: 'error' })
           return
         }
         if (Number(form.partMin) > Number(form.partMax)) {
           setMessage({ text: '最短分段不能大于最长分段。', tone: 'error' })
           return
         }
-        setBusy('save')
-        setMessage({ text: '', tone: 'info' })
-        const value = state.value
-        const selected = Array.isArray(value.voices)
-          ? value.voices.find((item) => item.id === form.voice)
-          : undefined
-        const effectiveBackend = form.backend && form.backend !== 'auto'
-          ? form.backend
-          : selected?.backend || value.engine?.backend?.name || 'gpt-sovits'
-        const schemaBackend = value.engine?.model_options?.backend
         const patch = {}
         for (const spec of NUMBERS) patch[spec.key] = Number(form[spec.key])
         for (const field of STRINGS) patch[field] = String(form[field] || '').trim()
         patch.play = Boolean(form.play)
         patch.autoStart = Boolean(form.autoStart)
-        // Only send values that belong to the schema currently on screen.
-        // Switching backend leaves the new adapter at its declared defaults
-        // until the page reloads that adapter's schema after saving.
-        if (schemaBackend && schemaBackend === effectiveBackend) {
-          patch.modelBackend = effectiveBackend
-          patch.modelOptions = { ...(form.modelOptions || {}) }
+        if (!schemaMismatch && modelSchema.length) {
+          const options = {}
+          const saved = value.engine.model_options.values
+          for (const spec of modelSchema) {
+            const raw = form.modelOptions[spec.key] ?? spec.default
+            if (spec.type === 'int' || spec.type === 'float') {
+              const n = Number(raw)
+              if (raw === '' || !Number.isFinite(n) || (spec.type === 'int' && !Number.isInteger(n))
+                || n < spec.min || n > spec.max) {
+                const range = [spec.min, spec.max].filter((x) => x != null).join(' 到 ')
+                setMessage({ text: `请检查「${spec.label}」${range ? `，范围为 ${range}` : ''}。`, tone: 'error' })
+                return
+              }
+              options[spec.key] = n
+            } else {
+              options[spec.key] = raw
+            }
+          }
+          if (Object.keys(options).some((key) => options[key] !== saved[key])) {
+            patch.modelBackend = modelBackend
+            patch.modelOptions = options
+          }
         }
+        setBusy('save')
+        setMessage({ text: '', tone: 'info' })
         call(connection, 'settings.save', patch).then((next) => {
           setState({ phase: 'ready', value: next })
           setForm(toForm(next.settings, next))
@@ -415,9 +434,9 @@ window.__ModuleLoader__.load({
           })
         }).catch((error) => {
           setMessage({ text: error.message, tone: 'error' })
-        }).finally(() => {
+        }).finally(async () => {
+          await refreshStatus()
           setBusy('')
-          refreshStatus()
         })
       }
 
@@ -427,14 +446,14 @@ window.__ModuleLoader__.load({
         setTesting(true)
         setTestResult(null)
         setMessage({ text: '', tone: 'info' })
-        call(connection, 'voice.test', { text, lang: 'auto' }).then((value) => {
+        call(connection, 'voice.test', { text, lang: testLang }).then((value) => {
           setTestResult(value)
-          setMessage({ text: '试听完成。', tone: 'success' })
+          setMessage({ text: value.play ? '合成完成。' : '已生成 WAV，播放已关闭。', tone: 'success' })
         }).catch((error) => {
           setMessage({ text: error.message, tone: 'error' })
-        }).finally(() => {
+        }).finally(async () => {
+          await refreshStatus()
           setTesting(false)
-          refreshStatus()
         })
       }
 
@@ -462,7 +481,7 @@ window.__ModuleLoader__.load({
           null,
           React.createElement('section', { style: cardGridStyle() },
             React.createElement('div', {
-              style: { fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)' },
+              style: { fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)' },
             }, '语音设置读取失败'),
             React.createElement('div', {
               style: { fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' },
@@ -475,7 +494,7 @@ window.__ModuleLoader__.load({
       }
 
       const value = state.value
-      const info = value.settings
+      const readOnly = !value.editable || busy === 'save' || busy === 'reload'
       const listedVoices = Array.isArray(value.voices) ? value.voices : []
       const masterVoice = listedVoices.find((item) => item.master)
       const selectedVoice = form.voice
@@ -488,8 +507,10 @@ window.__ModuleLoader__.load({
           : Object.values(selectedVoice.samples || {}).some((sample) => sample?.exists))
         : false
       const missing = value.engine?.backend?.missing || []
-      const engineReady = value.listening && missing.length === 0
-      const statusTone = engineReady ? 'ready' : value.listening ? 'warning' : 'stopped'
+      const problem = value.sync_error || value.connection_error || value.engine?.voice_error || value.last_error
+        || missing.length || (value.listening && !value.engine?.voice?.ready)
+      const statusTone = problem ? 'warning'
+        : !value.listening ? 'stopped' : value.engine.backend?.loaded ? 'ready' : 'connected'
       const messageColor = message.tone === 'error'
         ? 'var(--dsw-alias-state-error-primary)'
         : message.tone === 'warning'
@@ -507,12 +528,12 @@ window.__ModuleLoader__.load({
         const control = spec.range
           ? React.createElement('input', {
             type: 'range', min: spec.range[0], max: spec.range[1], step: spec.range[2],
-            value: raw, onChange: update(spec.key),
+            value: raw, disabled: readOnly, onChange: update(spec.key),
             style: { width: '100%', accentColor: 'var(--dsw-alias-brand-primary)' },
           })
           : React.createElement('input', {
             type: 'number', min: spec.min, max: spec.max, step: spec.step,
-            value: raw, onChange: update(spec.key), style: inputStyle(),
+            value: raw, disabled: readOnly, onChange: update(spec.key), style: inputStyle(),
           })
         return React.createElement(Field, { key: spec.key, label, hint: spec.hint }, control)
       }
@@ -521,7 +542,7 @@ window.__ModuleLoader__.load({
         Field,
         { key, label, hint },
         React.createElement('input', {
-          type: 'text', value: form[key], onChange: update(key), style: inputStyle(),
+          type: 'text', value: form[key], disabled: readOnly, onChange: update(key), style: inputStyle(),
           spellCheck: false, placeholder: placeholder || '',
         }),
       )
@@ -532,7 +553,7 @@ window.__ModuleLoader__.load({
         React.createElement(
           'label',
           { style: { display: 'flex', alignItems: 'center', gap: 8, height: 32, fontSize: 13 } },
-          React.createElement('input', { type: 'checkbox', checked: Boolean(form[key]), onChange: update(key) }),
+          React.createElement('input', { type: 'checkbox', checked: Boolean(form[key]), disabled: readOnly, onChange: update(key) }),
           text,
         ),
       )
@@ -542,7 +563,7 @@ window.__ModuleLoader__.load({
         { key, label, hint },
         React.createElement(
           'select',
-          { value: form[key], onChange: update(key), style: inputStyle() },
+          { value: form[key], disabled: readOnly, onChange: update(key), style: inputStyle() },
           options.map((option) => React.createElement('option', { key: option.value, value: option.value }, option.label)),
         ),
       )
@@ -558,7 +579,7 @@ window.__ModuleLoader__.load({
               'label',
               { style: { display: 'flex', alignItems: 'center', gap: 8, height: 32, fontSize: 13 } },
               React.createElement('input', {
-                type: 'checkbox', checked: Boolean(value), onChange: updateModel(spec.key),
+                type: 'checkbox', checked: Boolean(value), disabled: readOnly, onChange: updateModel(spec.key),
               }),
               value ? '开启' : '关闭',
             ),
@@ -571,7 +592,7 @@ window.__ModuleLoader__.load({
             { key: spec.key, label: spec.label, hint: spec.help },
             React.createElement(
               'select',
-              { value, onChange: updateModel(spec.key), style: inputStyle() },
+              { value, disabled: readOnly, onChange: updateModel(spec.key), style: inputStyle() },
               choices.map((choice) => React.createElement(
                 'option', { key: String(choice), value: choice }, String(choice),
               )),
@@ -588,7 +609,7 @@ window.__ModuleLoader__.load({
             max: numeric ? spec.max : undefined,
             step: numeric ? spec.step : undefined,
             value,
-            onChange: updateModel(spec.key),
+            disabled: readOnly, onChange: updateModel(spec.key),
             style: inputStyle(),
           }),
         )
@@ -601,7 +622,7 @@ window.__ModuleLoader__.load({
           style: {
             display: 'grid',
             gridColumn: '1 / -1',
-            gridTemplateColumns: `repeat(${keys.length}, minmax(0, 1fr))`,
+            gridTemplateColumns: fieldColumns,
             gap: 14,
           },
         },
@@ -634,7 +655,15 @@ window.__ModuleLoader__.load({
         ? value.engine.model_options.schema
         : []
       const modelBackend = value.engine?.model_options?.backend || value.engine?.backend?.name || 'gpt-sovits'
-      const schemaMismatch = form.backend && form.backend !== 'auto' && form.backend !== modelBackend
+      const requestedBackend = form.backend === 'auto' ? selectedVoice?.backend : form.backend
+      const schemaMismatch = form.engine.trim() !== value.settings.engine
+        || (requestedBackend && requestedBackend !== modelBackend)
+      const resetOptions = () => {
+        const modelOptions = Object.fromEntries(modelSchema.map((spec) => [spec.key, spec.default]))
+        setForm((current) => ({ ...current, modelOptions }))
+        setDirty(true)
+        setMessage({ text: '已填写模型默认值，保存后生效。', tone: 'info' })
+      }
       const deviceOptions = [
         { value: 'cpu', label: 'cpu' },
         { value: 'cuda', label: 'cuda' },
@@ -647,15 +676,15 @@ window.__ModuleLoader__.load({
           'header',
           { style: { display: 'flex', flexDirection: 'column', gap: 4, padding: '2px 2px 0' } },
           React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-            React.createElement('h1', { style: { margin: 0, fontSize: 17, fontWeight: 600 } }, '语音'),
+            React.createElement('h1', { style: { margin: 0, fontSize: 18, fontWeight: 600 } }, '语音'),
             React.createElement(StatusPill, { tone: statusTone }),
             React.createElement('span', {
               style: { marginLeft: 'auto', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
             }, `本地引擎，端口 ${value.port}`),
           ),
           React.createElement('p', { style: { margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' } },
-            '本地克隆音色，任意会话都能用 speak 工具说一句话；参数保存后下一句生效。'),
-          info.editable ? null : React.createElement('p', {
+            '在会话中使用 speak 朗读短句。保存后，下一句使用新设置。'),
+          value.editable ? null : React.createElement('p', {
             style: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-warn-primary)' },
           }, '这个 Harness 版本不允许从页面写回插件设置，改动请到「插件」页编辑配置。'),
           value.engine_source === false && !value.engine
@@ -668,12 +697,27 @@ window.__ModuleLoader__.load({
           'section',
           { style: cardGridStyle() },
           React.createElement('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } },
-            React.createElement('span', null, `引擎 ${value.version ? `v${value.version}` : '未连接'}`),
-            React.createElement('span', null, `音色 ${Array.isArray(value.voices) ? value.voices.length : 0} 个`),
-            React.createElement('span', null, value.engine?.version ? `进程 ${value.engine.version}` : '进程未连接'),
-            React.createElement('span', { style: { overflowWrap: 'anywhere' } }, `目录 ${value.root}`),
-            React.createElement('span', { style: { overflowWrap: 'anywhere' } }, `日志 ${value.log}`),
+            React.createElement('span', null, `音色 ${value.engine?.voice?.name || selectedVoice?.name || '未选择'}`),
+            React.createElement('span', null, `模型 ${value.engine?.backend?.name || value.settings.backend}`),
+            React.createElement('span', null, `设备 ${value.settings.device.toUpperCase()}`),
+            React.createElement('span', null, value.settings.play ? '播放已开启' : '仅生成 WAV'),
           ),
+          React.createElement('details', { style: { ...hintStyle, overflowWrap: 'anywhere' } },
+            React.createElement('summary', { style: { cursor: 'pointer' } }, '引擎与路径'),
+            React.createElement('div', null, `版本 ${value.version || '未连接'}`),
+            React.createElement('div', null, `目录 ${value.root}`),
+            React.createElement('div', null, `Python ${value.python}`),
+            React.createElement('div', null, `日志 ${value.log}`),
+          ),
+          value.sync_error || value.connection_error || value.engine?.voice_error
+            ? React.createElement('div', {
+              role: 'alert',
+              style: { ...hintStyle, color: 'var(--dsw-alias-state-error-primary)', overflowWrap: 'anywhere' },
+            }, value.sync_error || value.connection_error || value.engine.voice_error)
+            : null,
+          value.listening && value.settings.subtitlePort && value.engine?.subtitle_port === 0
+            ? React.createElement('p', { style: hintStyle }, '字幕服务未启动，请检查字幕端口是否被占用。')
+            : null,
           missing.length
             ? React.createElement('div', {
               style: { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-state-warn-primary)', overflowWrap: 'anywhere' },
@@ -681,14 +725,14 @@ window.__ModuleLoader__.load({
             : null,
           value.voice_errors?.length
             ? React.createElement('div', {
-              style: { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-state-warn-primary)' },
+              style: { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-state-warn-primary)', overflowWrap: 'anywhere' },
             }, value.voice_errors.join('；'))
             : null,
           value.last_error
             ? React.createElement('div', {
               role: 'alert',
               style: { fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-state-error-primary)', overflowWrap: 'anywhere' },
-            }, `上次后台语音失败：${value.last_error.message}`)
+            }, `后台语音错误：${value.last_error.message}`)
             : null,
         ),
         form === null ? null : React.createElement(
@@ -698,10 +742,10 @@ window.__ModuleLoader__.load({
             Section,
             {
               title: '引擎',
-              description: '一个 engine 文件夹同时放代码、模型、音色和输出；插件只负责拉起它。',
+              description: '指定本地引擎目录和运行环境。',
             },
             wide(textField('engine', '引擎目录', '项目里的 engine 文件夹：src/ 代码、models/、voices/、config.json、out/。', '.../dsh-dafiyu-voice/engine')),
-            wide(textField('python', '解释器', '留空依次尝试 <engine>/env-gsv、<engine>/.venv，最后用 PATH 里的 python。')),
+            wide(textField('python', '解释器', '留空依次查找引擎下的 env-gsv、.venv、env，最后使用系统 Python。')),
             pick('port', 'subtitlePort'),
             checkField('autoStart', '随 Harness 启动', '插件启用时自动拉起引擎。', '自动启动引擎'),
             checkField('play', '播放', '关掉以后只合成、不出声。', '合成后直接播放'),
@@ -710,7 +754,7 @@ window.__ModuleLoader__.load({
             Section,
             {
               title: '音色',
-              description: '每个音色包含参考音频、逐字稿和可选权重；换音色不用改代码。',
+              description: '选择参考音色，调整播放音量和语速。',
             },
             selectField('voice', '当前音色', '来自 <engine>/voices，目录即音色，无需注册；auto 优先 master。', voiceOptions),
             pick('volume', 'speed'),
@@ -734,61 +778,32 @@ window.__ModuleLoader__.load({
           React.createElement(
             Section,
             {
-              title: '模型',
-              description: '模型是共享的推理底座，音色是它的数据；一个模型可以服务多个音色。',
-            },
-            selectField('backend', '推理模型', '适配器来自 <engine>/models/adapters；auto 使用音色清单记录的模型。', backendOptions),
-            wide(textField('backendPython', '模型专用解释器', '有些模型需要独立环境；留空用启动引擎的 Python。', '.../python')),
-            selectField('model', '模型版本', 'auto 有微调就用微调；finetuned 强制微调；pretrained 用官方底模。', versionOptions),
-            selectField('device', '运行设备', 'CPU 稳；CUDA 快，需要 CUDA 版 torch。', deviceOptions),
-            wide(textField('backendRoot', '模型目录', '留空用 <engine>/models/<推理模型>；也可以指向已有的模型树。', '.../models/gpt-sovits')),
-            wide(React.createElement('div', {
-              style: { height: 1, background: 'var(--dsw-alias-border-l1)', margin: '2px 0' },
-            })),
-            wide(React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
-              React.createElement('strong', { style: { fontSize: 13 } }, `${modelBackend} 参数`),
-              React.createElement('span', { style: { ...hintStyle, margin: 0 } },
-                `由适配器声明，保存在 <engine>/models/adapters/${modelBackend}.json。`),
-            )),
-            schemaMismatch
-              ? wide(React.createElement('p', { style: { ...hintStyle, margin: 0, color: 'var(--dsw-alias-state-warn-primary)' } },
-                `已选择 ${form.backend}，保存后会切换到该适配器的参数；当前显示的是 ${modelBackend} 的参数。`))
-              : null,
-            modelSchema.length
-              ? modelSchema.map((spec) => modelField(spec))
-              : wide(React.createElement('p', { style: { ...hintStyle, margin: 0 } },
-                '启动引擎后，这里会按当前适配器显示可调参数。')),
-          ),
-          React.createElement(
-            Section,
-            {
-              title: '断句',
-              description: '全局文本切分；不随模型变化。',
-            },
-            pick('partMin', 'partMax'),
-          ),
-          React.createElement(
-            Section,
-            {
               title: '试听',
-              description: '用已保存的音色和参数合成一句，走的就是 speak 工具的同一路径；是否出声由 play 开关决定。',
+              description: value.settings.play ? '使用已保存的设置合成并播放。' : '播放已关闭，只生成 WAV 文件。',
             },
             wide(React.createElement(
               Field,
-              { label: '测试文本', hint: '一行就够；标点会保留，断句由引擎处理。改了设置请先保存。' },
+              { label: '测试文本', hint: '改动设置后请先保存。' },
               React.createElement('textarea', {
                 value: testText,
-                onChange: (event) => setTestText(event.target.value),
-                style: textareaStyle(),
+                disabled: testing,
+                onChange: (event) => { setTestText(event.target.value); setTestResult(null) },
+                style: { ...textareaStyle(), minHeight: 72 },
                 rows: 3,
                 spellCheck: false,
               }),
             )),
             wide(React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+              React.createElement('select', {
+                'aria-label': '试听语言', value: testLang, disabled: testing,
+                onChange: (event) => { setTestLang(event.target.value); setTestResult(null) },
+                style: { ...inputStyle(), width: 'auto' },
+              }, Object.entries({ auto: '自动识别', zh: '中文', ja: '日语', en: '英语' }).map(([lang, label]) =>
+                React.createElement('option', { key: lang, value: lang }, label))),
               React.createElement('button', {
                 type: 'button', style: buttonStyle(true), onClick: test,
-                disabled: testing || Boolean(busy) || dirty,
-              }, testing ? '合成中…' : '试听'),
+                disabled: testing || Boolean(busy) || dirty || !testText.trim(),
+              }, testing ? '合成中…' : value.settings.play ? '试听' : '生成 WAV'),
               testResult
                 ? React.createElement('span', {
                   role: 'status',
@@ -802,15 +817,54 @@ window.__ModuleLoader__.load({
           React.createElement(
             Section,
             {
+              title: '模型',
+              description: '选择推理模型和设备。每个模型单独保存参数。',
+            },
+            selectField('backend', '推理模型', '适配器来自 <engine>/models/adapters；auto 使用音色清单记录的模型。', backendOptions),
+            wide(textField('backendPython', '模型专用解释器', 'F5 可使用独立 Python。GPT-SoVITS 推理使用上方的引擎解释器。', '.../python')),
+            selectField('model', '模型版本', 'auto 有微调就用微调；finetuned 强制微调；pretrained 用官方底模。', versionOptions),
+            selectField('device', '运行设备', 'CPU 稳；CUDA 快，需要 CUDA 版 torch。', deviceOptions),
+            wide(textField('backendRoot', '模型目录', '留空用 <engine>/models/<推理模型>；也可以指向已有的模型树。', '.../models/gpt-sovits')),
+            wide(React.createElement('div', {
+              style: { height: 1, background: 'var(--dsw-alias-border-l1)', margin: '2px 0' },
+            })),
+            wide(React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+              React.createElement('strong', { style: { fontSize: 13 } }, `${modelBackend} 参数`),
+              React.createElement('span', { style: { ...hintStyle, margin: 0 } },
+                `由适配器声明，保存在 <engine>/models/adapters/${modelBackend}.json。`),
+            )),
+            schemaMismatch
+              ? wide(React.createElement('p', { style: { ...hintStyle, margin: 0, color: 'var(--dsw-alias-state-warn-primary)' } },
+                '引擎或模型已更改。保存后重新读取参数，原模型的改动不会写入新模型。'))
+              : null,
+            schemaMismatch ? null : modelSchema.length
+              ? modelSchema.map((spec) => modelField(spec))
+              : wide(React.createElement('p', { style: { ...hintStyle, margin: 0 } },
+                value.engine ? '该模型没有可调参数。' : '启动引擎后可查看模型参数。')),
+            !schemaMismatch && modelSchema.length ? wide(React.createElement('button', {
+              type: 'button', style: buttonStyle(false), disabled: readOnly, onClick: resetOptions,
+            }, '恢复模型默认值')) : null,
+          ),
+          React.createElement(
+            Section,
+            {
+              title: '断句',
+              description: '所有模型共用分段长度。',
+            },
+            pick('partMin', 'partMax'),
+          ),
+          React.createElement(
+            Section,
+            {
               title: '系统提示词',
-              description: '启用插件期间注入全局系统提示；保存后立即生效。',
+              description: '保存后对所有会话生效。',
             },
             wide(React.createElement(
               Field,
-              { label: '人设', hint: '保持简短；这里写的是“怎么说话”，不是引擎参数。' },
+              { label: '人设', hint: '简要描述说话风格和使用语音的场景。' },
               React.createElement('textarea', {
                 value: form.persona,
-                onChange: update('persona'),
+                disabled: readOnly, onChange: update('persona'),
                 style: textareaStyle(),
                 rows: 10,
                 spellCheck: false,
@@ -821,7 +875,8 @@ window.__ModuleLoader__.load({
             'div',
             { style: barStyle },
             React.createElement('button', {
-              type: 'button', style: buttonStyle(true), onClick: save, disabled: Boolean(busy) || testing,
+              type: 'button', style: buttonStyle(true), onClick: save,
+              disabled: !value.editable || Boolean(busy) || testing || (!dirty && !value.sync_error),
             }, busy === 'save' ? '保存中…' : '保存'),
             React.createElement('button', {
               type: 'button', style: buttonStyle(false), onClick: warm,

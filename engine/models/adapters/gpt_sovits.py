@@ -171,7 +171,7 @@ class GptSovitsBackend:
         self.options = dict(options or {})
         self.python = python
         self._tts = None
-        self._weights_key: tuple[Path, Path] | None = None
+        self._weights_key: tuple[str, str] | None = None
         self._lock = threading.Lock()
 
     @property
@@ -304,6 +304,7 @@ class GptSovitsBackend:
                 from TTS_infer_pack.TTS import TTS, TTS_Config
 
                 self._tts = TTS(TTS_Config({"custom": settings}))
+                self._weights_key = (settings["t2s_weights_path"], settings["vits_weights_path"])
             logger.info("GPT-SoVITS loaded on %s", self.device)
         except Exception as error:
             raise BackendError(f"cannot load GPT-SoVITS from {self.tree}: {error}") from error
@@ -316,6 +317,7 @@ class GptSovitsBackend:
         key = (str(gpt), str(sovits))
         if self._weights_key == key:
             return
+        self._weights_key = None
         with _at_tree(self.tree):
             tts.init_t2s_weights(str(gpt))
             tts.init_vits_weights(str(sovits))
@@ -334,7 +336,7 @@ class GptSovitsBackend:
         attempts: int,
     ) -> tuple | None:
         """Try one loaded weight pair; return an acceptable take or None."""
-        need = speech.estimate_seconds(text)
+        need = speech.estimate_seconds(text) / config.speed
         options = self.options
         best = None
         for attempt in range(attempts):
@@ -406,10 +408,7 @@ class GptSovitsBackend:
                 raise BackendError(f"weights not found: {gpt} / {sovits}")
 
             options = self.options
-            need = speech.estimate_seconds(text)
             attempts = max(1, int(options.get("retries", 3)))
-            if need < 2.5:
-                attempts = max(attempts, 5)
             base_steps = int(options.get("steps", 16))
 
             self._activate(tts, gpt, sovits)
@@ -445,7 +444,7 @@ class GptSovitsBackend:
                     prompt_lang=prompt_lang,
                     config=config,
                     base_steps=max(24, base_steps),
-                    attempts=max(2, attempts),
+                    attempts=attempts,
                 )
                 if result is not None:
                     return result

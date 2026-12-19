@@ -211,7 +211,7 @@ def _cmd_say(args) -> int:
         "display": args.display or text,
         "lang": args.lang,
         "out": args.out,
-        "play": not args.no_play,
+        "play": config.play and not args.no_play,
     }
     if args.voice:
         payload["voice"] = args.voice
@@ -323,10 +323,6 @@ def _cmd_train(args) -> int:
         if args.dataset
         else workspace.work / "training" / voice_id / "dataset"
     )
-    if args.plan:
-        built = build_dataset(workspace, args.plan, output=dataset, force=args.force)
-        print(f"dataset {built.root}  {built.count} clips / {built.seconds:.1f}s")
-
     backend = create(
         name,
         engine_root=workspace.root,
@@ -353,6 +349,9 @@ def _cmd_train(args) -> int:
             print("dry run: no preprocessing or training was started")
             return 0
 
+        if args.plan:
+            built = build_dataset(workspace, args.plan, output=dataset, force=args.force)
+            print(f"dataset {built.root}  {built.count} clips / {built.seconds:.1f}s")
         if callable(prepare):
             prepared = prepare(
                 workspace,

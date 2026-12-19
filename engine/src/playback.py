@@ -34,7 +34,7 @@ def play_wav(image: bytes) -> bool:
 
 
 class Speaker:
-    """A generation-aware queue that drops stale pieces when a new line starts."""
+    """Stream one line at a time. Only explicit cancellation discards pieces."""
 
     def __init__(self, player=play_wav, on_state=None):
         self._player = player
@@ -44,7 +44,6 @@ class Speaker:
         self._generation = 0
         self._open = False
         self._closed = False
-        self._speaking = False
         self._idle = threading.Event()
         self._idle.set()
         self._thread = threading.Thread(target=self._run, name="dafiyu-speaker", daemon=True)
@@ -57,27 +56,27 @@ class Speaker:
             logger.debug("subtitle publish failed", exc_info=True)
 
     def begin(self) -> None:
-        """Start a new line: discard whatever was queued or playing."""
+        """The serial synthesis thread must not interrupt the previous line."""
+        self._idle.wait()
         with self._lock:
+            if self._closed:
+                raise RuntimeError("speaker is closed")
             self._generation += 1
             self._open = True
-            self._speaking = False
-            self._idle.set()
-            self._drain()
-        self._publish("idle", "")
+            self._idle.clear()
 
     def enqueue(self, image: bytes, text: str = "") -> None:
         """Queue one already-scaled WAV image for this generation."""
         with self._lock:
-            generation = self._generation
-            opened = self._open
-        if opened:
-            self._queue.put((generation, image, text))
+            if self._open:
+                self._queue.put((self._generation, image, text))
 
     def finish(self) -> None:
         """No more pieces for this line; the worker clears the subtitle when done."""
         with self._lock:
-            self._open = False
+            if self._open:
+                self._open = False
+                self._queue.put((self._generation, None, ""))
 
     def wait(self, timeout: float | None = None) -> bool:
         """Wait until the queue has played out. Returns False on timeout."""
@@ -88,14 +87,14 @@ class Speaker:
         with self._lock:
             self._generation += 1
             self._open = False
-            self._speaking = False
-            self._idle.set()
             self._drain()
-        self._publish("idle", "")
+            self._publish("idle", "")
+            self._idle.set()
 
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            self._open = False
             self._idle.set()
             self._drain()
         self._queue.put(None)
@@ -110,33 +109,16 @@ class Speaker:
 
     def _run(self) -> None:
         while True:
-            try:
-                item = self._queue.get(timeout=0.2)
-            except queue.Empty:
-                with self._lock:
-                    if self._closed:
-                        return
-                    if self._speaking and not self._open and self._queue.empty():
-                        self._speaking = False
-                        self._idle.set()
-                        self._publish("idle", "")
-                continue
+            item = self._queue.get()
             if item is None:
                 return
             generation, image, text = item
             with self._lock:
-                current = generation == self._generation and not self._closed
-                if current:
-                    self._speaking = True
-                    self._idle.clear()
-            if not current:
-                continue
-            self._publish("speaking", text)
-            self._player(image)
-            with self._lock:
-                if generation != self._generation:
+                if self._closed or generation != self._generation:
                     continue
-                if not self._open and self._queue.empty():
-                    self._speaking = False
-                    self._idle.set()
+                if image is None:
                     self._publish("idle", "")
+                    self._idle.set()
+                    continue
+                self._publish("speaking", text)
+            self._player(image)

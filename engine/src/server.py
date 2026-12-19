@@ -3,7 +3,7 @@
 Request handling is serialised. Speech is a long job and two concurrent takes
 would fight over the same GPT-SoVITS instance and the same speaker queue, so a
 second `speak` waits its turn. `ping`/`status` are cheap but also wait; the
-plugin's status pill uses a TCP probe instead of RPC, so it never blocks.
+plugin must verify the returned protocol and workspace before sending speech.
 """
 
 from __future__ import annotations
@@ -54,7 +54,8 @@ class Server:
         self._install_signals()
         try:
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            reuse = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+            listener.setsockopt(socket.SOL_SOCKET, reuse, 1)
             listener.bind((self.host, self.port))
             listener.listen(8)
             listener.settimeout(1.0)
@@ -93,18 +94,25 @@ class Server:
         connection.settimeout(CLIENT_TIMEOUT)
         try:
             raw = _read_line(connection)
-        except (OSError, protocol.ProtocolError):
+        except OSError:
+            return
+        except protocol.ProtocolError as error:
+            _reply(connection, {"ok": False, "error": str(error)})
             return
         if not raw.strip():
             # Readiness probe: accepting and closing is the whole contract.
             return
         try:
             request = protocol.decode(raw)
+            if request.get("protocol") != PROTOCOL:
+                raise protocol.ProtocolError(f"expected protocol {PROTOCOL}")
+            if not isinstance(request.get("payload", {}), dict):
+                raise protocol.ProtocolError("payload must be an object")
         except protocol.ProtocolError as error:
             _reply(connection, {"ok": False, "error": str(error)})
             return
 
-        method = str(request.get("method") or "")
+        method = str(request.get("method") or "").strip()
         reply = self.engine.handle(request)
         _reply(connection, reply)
         if method == "shutdown":
@@ -174,7 +182,7 @@ def _read_line(connection: socket.socket) -> bytes:
 
 def _reply(connection: socket.socket, payload: dict) -> None:
     try:
-        connection.sendall(protocol.encode(payload))
+        connection.sendall(protocol.encode({**payload, "protocol": PROTOCOL, "version": __version__}))
     except OSError:
         logger.debug("client went away before the reply", exc_info=True)
 

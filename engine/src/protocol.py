@@ -12,7 +12,8 @@ import json
 import socket
 from typing import Any
 
-PROTOCOL = 2
+from . import PROTOCOL
+
 DEFAULT_TIMEOUT = 300.0
 MAX_REPLY = 8 * 1024 * 1024
 
@@ -26,13 +27,16 @@ def encode(payload: dict[str, Any]) -> bytes:
 
 
 def decode(line: bytes | str) -> dict[str, Any]:
-    text = line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+    try:
+        text = line.decode("utf-8") if isinstance(line, bytes) else line
+    except UnicodeDecodeError as error:
+        raise ProtocolError("invalid UTF-8") from error
     text = text.strip()
     if not text:
         raise ProtocolError("empty reply")
     try:
         value = json.loads(text)
-    except json.JSONDecodeError as error:
+    except (ValueError, RecursionError) as error:
         raise ProtocolError(f"not JSON: {text[:200]!r}") from error
     if not isinstance(value, dict):
         raise ProtocolError("reply must be a JSON object")
@@ -65,7 +69,7 @@ def exchange(
     except OSError as error:
         raise ProtocolError(f"cannot reach the voice engine on port {port}: {error}") from error
     reply = decode(raw)
-    if reply.get("protocol") not in (None, PROTOCOL):
+    if reply.get("protocol") != PROTOCOL:
         raise ProtocolError(f"protocol mismatch: engine speaks {reply.get('protocol')}")
     return reply
 

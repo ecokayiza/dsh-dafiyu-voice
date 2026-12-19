@@ -131,7 +131,7 @@ def load(path: str | os.PathLike[str]) -> Config:
         return Config()
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise ConfigError(f"cannot read {target}: {error}") from error
     if not isinstance(data, Mapping):
         raise ConfigError(f"{target} must contain a JSON object")

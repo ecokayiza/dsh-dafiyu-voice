@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import os
-import time
 from pathlib import Path
 from typing import Any
 
@@ -109,10 +108,7 @@ class VoiceEngine:
         config = self.config
         name = self.backend_name(voice)
         root = self.workspace.backend_root(config, name)
-        try:
-            fields, values, options_path = self.model_options(name)
-        except EngineError:
-            fields, values, options_path = [], {}, self.workspace.adapters_dir
+        options_path = self.workspace.model_options_path(name)
         try:
             stamp = options_path.stat().st_mtime_ns
         except OSError:
@@ -120,6 +116,11 @@ class VoiceEngine:
         key = (name, str(root), config.device, config.backend_python, stamp)
         if self._backend is not None and self._backend_key == key:
             return self._backend
+        try:
+            _, values, _ = self.model_options(name)
+        except EngineError:
+            # create() reports which adapters are installed for an unknown name.
+            values = {}
         self._drop_backend()
         try:
             self._backend = create(
@@ -168,7 +169,8 @@ class VoiceEngine:
             voice_info = selected.to_dict()
             samples = {lang: sample.exists for lang, sample in selected.samples.items()}
             voice_info["samples_ready"] = samples
-            voice_info["ready"] = any(samples.values())
+            if not voice_info["ready"]:
+                voice_error = f"voice {selected.id!r} needs reference audio and a transcript"
         except EngineError as error:
             voice_error = str(error)
 
@@ -182,7 +184,7 @@ class VoiceEngine:
                     missing.extend(check_voice(selected, config))
                 except Exception as error:
                     missing.append(f"{type(error).__name__}: {error}")
-        except EngineError as error:
+        except (EngineError, WorkspaceError) as error:
             missing = [str(error)]
 
         model_options_info: dict[str, Any] | None = None
@@ -194,7 +196,7 @@ class VoiceEngine:
                 "schema": fields,
                 "values": values,
             }
-        except EngineError as error:
+        except (EngineError, WorkspaceError) as error:
             model_options_info = {"backend": name, "error": str(error), "schema": [], "values": {}}
 
         return {
@@ -219,18 +221,22 @@ class VoiceEngine:
             "adapters": catalog(self.workspace.root),
             "voices": [item.to_dict() for item in voices],
             "voice_errors": errors,
-            "subtitle_port": self.feed.bound_port or config.subtitle_port,
+            "subtitle_port": self.feed.bound_port,
             "busy": self._busy,
         }
 
     def warm(self) -> dict[str, Any]:
-        self.sync()
+        report = self.status()
+        if report["voice_error"]:
+            raise EngineError(report["voice_error"])
+        if report["backend"]["missing"]:
+            raise EngineError("; ".join(report["backend"]["missing"]))
         try:
-            voice = self.voice()
-            self.backend(voice).warm()
+            self._backend.warm()
         except (BackendError, EngineError) as error:
             raise EngineError(str(error)) from error
-        return self.status()
+        report["backend"]["loaded"] = bool(getattr(self._backend, "loaded", False))
+        return report
 
     def save_model_options(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Persist one adapter's options beside its code, then refresh status."""
@@ -254,7 +260,10 @@ class VoiceEngine:
 
     def speak(self, request: dict[str, Any]) -> dict[str, Any]:
         self.sync()
-        text = str(request.get("text") or "").strip()
+        text = request.get("text")
+        if not isinstance(text, str):
+            raise EngineError("`text` must be a string")
+        text = text.strip()
         if not text:
             raise EngineError("nothing to say: `text` is empty")
         display = str(request.get("display") or text).strip() or text
@@ -322,7 +331,7 @@ class VoiceEngine:
                 sample = sample_for(text_lang)
                 prompt_lang = sample.lang if sample.lang in ("zh", "ja", "en") else "zh"
                 utterance = speech.close_sentence(part)
-                samples, rate = backend.render(
+                samples, part_rate = backend.render(
                     text=utterance,
                     text_lang=text_lang,
                     reference=sample,
@@ -330,11 +339,13 @@ class VoiceEngine:
                     voice=voice,
                     config=config,
                 )
+                if part_rate <= 0 or (rate and rate != part_rate):
+                    raise EngineError("backend returned an invalid or inconsistent sample rate")
+                rate = part_rate
                 pieces.append(samples)
                 if play:
-                    image = audio.wav_image(samples, rate)
                     self.speaker.enqueue(
-                        audio.scale_image(image, gain),
+                        audio.wav_image(samples * gain if gain != 1 else samples, rate),
                         display_parts[index] if index < len(display_parts) else part,
                     )
             if not pieces:
@@ -399,7 +410,7 @@ class VoiceEngine:
             payload = {}
         try:
             if method == "ping":
-                result = {"ok": True, "pid": os.getpid()}
+                result = {"ok": True, "pid": os.getpid(), "root": str(self.workspace.root)}
             elif method == "status":
                 result = self.status()
             elif method == "warm":

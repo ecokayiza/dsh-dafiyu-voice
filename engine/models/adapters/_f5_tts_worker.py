@@ -88,9 +88,9 @@ def ensure(model, model_name, current_device, request):
     name = str(request.get("model") or "F5TTS_v1_Base")
     device = str(request.get("device") or "cuda")
     if model is None or name != model_name or device != current_device:
-        from f5_tts.api import F5TTS
-
         with contextlib.redirect_stdout(sys.stderr):
+            from f5_tts.api import F5TTS
+
             model = F5TTS(model=name, device=device)
         model_name, current_device = name, device
     return model, model_name, current_device

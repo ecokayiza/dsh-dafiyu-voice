@@ -42,7 +42,7 @@ def prepare(
     tree = Path(backend_root).expanduser().resolve()
     if not (tree / "GPT_SoVITS").is_dir():
         raise WorkspaceError(f"GPT-SoVITS tree not found: {tree}")
-    dataset_root = Path(dataset).expanduser() if dataset else workspace.data / "dataset"
+    dataset_root = Path(dataset).expanduser() if dataset else workspace.work / "training" / experiment / "dataset"
     if not dataset_root.is_absolute():
         dataset_root = workspace.root / dataset_root
     list_path = dataset_root / "train.list"
@@ -104,11 +104,13 @@ def prepare(
     semantic_source = opt_dir / "6-name2semantic-0.tsv"
     text = opt_dir / "2-name2text.txt"
     semantic = opt_dir / "6-name2semantic.tsv"
-    if text_source.is_file():
-        shutil.copyfile(text_source, text)
-    if semantic_source.is_file():
-        shutil.copyfile(semantic_source, semantic)
-    if not text.is_file() or not semantic.is_file():
-        raise WorkspaceError(f"preprocessing did not produce {text} and {semantic}")
+    if not text_source.is_file() or not semantic_source.is_file():
+        raise WorkspaceError(f"preprocessing did not produce {text_source} and {semantic_source}")
+    shutil.copyfile(text_source, text)
+    # The upstream trainer reads a header row. The per-worker TSV has none.
+    semantic.write_text(
+        "item_name\tsemantic_audio\n" + semantic_source.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     return Prepared(experiment=experiment, opt_dir=opt_dir, text=text, semantic=semantic)
 

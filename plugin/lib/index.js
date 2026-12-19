@@ -11,11 +11,14 @@
  * The engine is a separate project: it owns models, voices, training and
  * playback. This file only knows where that one folder is.
  */
+import { isDeepStrictEqual } from 'node:util'
 import { effectiveConfig, isRecord, sanitizeSettings } from './config.js'
-import { ensureEngine, portOpen, stopEngine } from './engine.js'
+import { EngineSession, ensureEngine } from './engine.js'
 import { ensureEngineTree, hasEngineSource, writeEngineConfig, writeModelOptions } from './fs.js'
 import { status as readStatus, test as testLine, voices as listVoices, warm as warmEngine } from './service.js'
 import { createSpeakTool } from './tool.js'
+
+export { Config } from './config.js'
 
 /** Cordis plugin name. */
 export const name = 'dafiyu-voice'
@@ -58,8 +61,8 @@ function readLayers(configuration) {
 
 function boot(ctx, config) {
   const settings = effectiveConfig(config)
-  const tracked = new Set()
-  const state = { config: settings, lastError: null }
+  let tracked = new EngineSession()
+  const state = { config: settings, syncError: null, lastError: null, editable: false }
 
   function editorState() {
     const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined
@@ -70,48 +73,68 @@ function boot(ctx, config) {
     return { editor, layers, settings: settingsNow }
   }
 
-  // The profile config can change outside this page (for example in the
-  // Plugin Manager). Read it again before operations so the page, daemon and
-  // tool never run with a stale snapshot after saving elsewhere.
+  function syncSettings(next) {
+    if (['engine', 'port', 'subtitlePort', 'python'].some((key) => state.config[key] !== next[key])) {
+      tracked.stop()
+      tracked = new EngineSession()
+      state.lastError = null
+    }
+    state.config = next
+    state.syncError = null
+    if (hasEngineSource(next.engine)) {
+      try {
+        ensureEngineTree(next.engine)
+        writeEngineConfig(next.engine, next)
+      } catch (error) {
+        // Keep the page and prompt usable so the user can correct the folder.
+        state.syncError = `无法同步引擎设置，请检查目录和写入权限后重新保存。${error.message}`
+      }
+    }
+  }
+
+  // Also pick up profile edits made outside the voice page.
   function currentSettings() {
+    let current
     try {
-      const current = editorState()
-      if (current) state.config = current.settings
+      current = editorState()
     } catch (error) {
       console.warn('[dafiyu-voice] could not refresh settings:', error?.message)
     }
+    state.editable = typeof current?.editor.edit === 'function'
+    if (current && !isDeepStrictEqual(current.settings, state.config)) syncSettings(current.settings)
     return state.config
   }
 
-  function stopTracked() {
-    for (const child of tracked) stopEngine(child)
-    tracked.clear()
+  function runtimeSettings() {
+    const current = currentSettings()
+    if (state.syncError) throw new Error(state.syncError)
+    return current
   }
 
-  if (hasEngineSource(settings.engine)) {
-    try {
-      ensureEngineTree(settings.engine)
-      writeEngineConfig(settings.engine, settings)
-    } catch (error) {
-      console.warn('[dafiyu-voice] engine is not writable:', error?.message)
-    }
+  try {
+    syncSettings(editorState()?.settings ?? settings)
+  } catch (error) {
+    console.warn('[dafiyu-voice] cannot initialize settings:', error?.message)
   }
 
   // Own the child processes even when autoStart is off: the first tool call
   // may start the engine, and dispose must still stop it.
   ctx.effect(() => {
-    if (state.config.autoStart) {
-      ensureEngine(state.config, tracked).catch((error) => {
+    if (state.config.autoStart && !state.syncError) {
+      const session = tracked
+      ensureEngine(state.config, session).catch((error) => {
+        if (session.controller.signal.aborted) return
+        state.lastError = { message: error.message, at: new Date().toISOString() }
         console.warn('[dafiyu-voice] auto-start failed:', error?.message)
       })
     }
     return () => {
-      stopTracked()
+      tracked.stop()
       console.log('[dafiyu-voice] engine stopped')
     }
   }, 'dafiyu-voice.engine()')
 
-  const speakTool = createSpeakTool(currentSettings, tracked, {
+  const speakTool = createSpeakTool(runtimeSettings, () => tracked, {
     onError(error) {
       state.lastError = {
         message: error instanceof Error ? error.message : String(error),
@@ -125,13 +148,12 @@ function boot(ctx, config) {
   ctx.effect(() => ctx.tools.register(speakTool), 'dafiyu-voice.tool()')
 
   async function show(settingsNow) {
-    const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined
-    const report = await readStatus(settingsNow, tracked, Boolean(editor))
-    return { ...report, last_error: state.lastError }
+    const report = await readStatus(settingsNow, state.editable)
+    return { ...report, sync_error: state.syncError, last_error: state.lastError }
   }
 
   async function handle(method, payload) {
-    if (method === 'settings.get') {
+    if (method === 'settings.get' || method === 'daemon.status') {
       return { ok: true, value: await show(currentSettings()) }
     }
 
@@ -144,47 +166,43 @@ function boot(ctx, config) {
       const current = editorState()
       if (!current) return rpcFailure('dafiyu-voice/unavailable', 'Voice plugin row not found in this profile.')
       const next = effectiveConfig(sanitizeSettings(current.settings, payload))
+      if (next.port === next.subtitlePort) {
+        return rpcFailure('dafiyu-voice/bad-request', '引擎端口和字幕端口不能相同。')
+      }
+      const modelBackend = String(payload.modelBackend || '').trim()
+      if (modelBackend || Object.hasOwn(payload, 'modelOptions')) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(modelBackend)
+          || !isRecord(payload.modelOptions)
+          || current.settings.engine !== next.engine
+          || (next.backend !== 'auto' && next.backend !== modelBackend)) {
+          return rpcFailure('dafiyu-voice/bad-request', '模型参数与当前引擎或适配器不匹配。')
+        }
+      }
       await current.editor.edit(current.layers.entry, () => next)
-      state.config = next
+      state.editable = true
 
-      const processChanged = ['engine', 'port', 'subtitlePort', 'python']
-        .some((key) => current.settings[key] !== next[key])
-      if (processChanged) stopTracked()
-
+      syncSettings(next)
+      if (state.syncError) return rpcFailure('dafiyu-voice/engine', state.syncError)
       try {
-        // A wrong engine path must not create a fake tree in the profile. Only
-        // write engine-owned files after verifying the Python package is there.
-        if (hasEngineSource(next.engine)) {
-          ensureEngineTree(next.engine)
-          writeEngineConfig(next.engine, next)
-          // Model knobs are owned by the adapter, not by config.json. The page
-          // sends the effective adapter name together with its values so the
-          // file lands beside the right adapter even when `backend` is `auto`.
-          const modelBackend = String(payload.modelBackend || '').trim()
-          if (modelBackend && isRecord(payload.modelOptions)) {
-            writeModelOptions(next.engine, modelBackend, payload.modelOptions)
-          }
+        if (modelBackend && hasEngineSource(next.engine)) {
+          writeModelOptions(next.engine, modelBackend, payload.modelOptions)
         }
       } catch (error) {
-        return rpcFailure('dafiyu-voice/engine', error instanceof Error ? error.message : String(error))
+        return rpcFailure('dafiyu-voice/engine', `全局设置已保存，模型参数写入失败。${error.message}`)
       }
       return { ok: true, value: await show(next) }
     }
 
-    if (method === 'daemon.status') {
-      const current = currentSettings()
-      return { ok: true, value: { ...(await show(current)), listening: await portOpen(current.port) } }
-    }
-
     if (method === 'daemon.warm') {
-      const report = await warmEngine(currentSettings(), tracked)
+      const report = await warmEngine(runtimeSettings(), tracked)
+      state.lastError = null
       return { ok: true, value: report }
     }
 
     if (method === 'voice.test') {
-      const text = String(payload?.text || '').trim()
+      const text = typeof payload?.text === 'string' ? payload.text.trim() : ''
       if (!text) return rpcFailure('dafiyu-voice/bad-request', '测试文本不能为空')
-      const reply = await testLine(currentSettings(), tracked, text, String(payload?.lang || 'auto'))
+      const reply = await testLine(runtimeSettings(), tracked, text, String(payload?.lang || 'auto'))
       state.lastError = null
       return { ok: true, value: reply }
     }
@@ -252,7 +270,7 @@ function boot(ctx, config) {
     order: 120,
     // Resolve at assembly time so editing `persona` in the sidebar takes
     // effect without remounting the plugin.
-    text: () => state.config.persona,
+    text: () => currentSettings().persona,
   }), 'dafiyu-voice.prompt()')
 }
 

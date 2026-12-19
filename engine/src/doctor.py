@@ -70,7 +70,7 @@ def check(engine_root: str | Path | None = None) -> dict:
     if config is not None:
         try:
             voice = workspace.voice(config.voice) if config.voice else workspace.resolve(None)
-            ready = any(sample.exists for sample in voice.samples.values())
+            ready = voice.ready
             prefix = "" if config.voice else "auto -> "
             checks.append(
                 _item(
@@ -80,7 +80,7 @@ def check(engine_root: str | Path | None = None) -> dict:
                 )
             )
             if not ready:
-                checks.append(_item("selected voice", "no reference audio exists", False))
+                checks.append(_item("selected voice", "reference audio or transcript missing", False))
         except WorkspaceError as error:
             checks.append(_item("selected voice", str(error), False))
 

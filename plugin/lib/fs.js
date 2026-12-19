@@ -4,9 +4,10 @@
  * The plugin never parses a voice's audio or weights; it only needs enough to
  * show the catalog and to point the engine at the right directory.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
+import { isDeepStrictEqual } from 'node:util'
 import { expandHome, isRecord, toEngineConfig } from './config.js'
 
 /** All paths the engine tree owns, created on demand. */
@@ -54,6 +55,7 @@ export function readJson(path, fallback = null) {
 
 /** Write JSON atomically: a reader never sees a half-written manifest. */
 export function writeJsonAtomic(path, data) {
+  if (isDeepStrictEqual(readJson(path), data)) return path
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.${process.pid}.tmp`
   writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
@@ -98,7 +100,7 @@ function summariseVoice(directory, manifest) {
         lang,
         audio: audio || '',
         text: String(entry.text || ''),
-        exists: Boolean(audio && existsSync(audio)),
+        exists: Boolean(audio && statSync(audio, { throwIfNoEntry: false })?.isFile()),
       }
     }
   }
@@ -125,7 +127,7 @@ function summariseVoice(directory, manifest) {
     weights,
     root: directory,
     master: directory.split(/[\\/]/).pop() === 'master',
-    ready: Object.values(samples).some((sample) => sample.exists),
+    ready: Object.values(samples).some((sample) => sample.exists && sample.text.trim()),
   }
 }
 
@@ -138,7 +140,13 @@ export function readVoices(engine) {
   const voices = []
   const errors = []
   if (!existsSync(paths.voices)) return { voices, errors }
-  for (const entry of readdirSync(paths.voices, { withFileTypes: true })) {
+  let directories
+  try {
+    directories = readdirSync(paths.voices, { withFileTypes: true })
+  } catch (error) {
+    return { voices, errors: [error.message] }
+  }
+  for (const entry of directories) {
     if (!entry.isDirectory()) continue
     const directory = join(paths.voices, entry.name)
     const manifest = readJson(join(directory, 'voice.json'))

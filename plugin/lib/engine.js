@@ -7,9 +7,9 @@
  * process and forwards short JSON requests.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { connect } from 'node:net'
-import { join } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 
 import { expandHome } from './config.js'
 import { ensureEngineTree, enginePaths, hasEngineSource, writeEngineConfig } from './fs.js'
@@ -37,18 +37,11 @@ export function delay(ms) {
 /** Interpreter for the engine; an explicit setting wins, then the engine-adjacent venvs. */
 export function pythonFor(settings) {
   const explicit = expandHome(settings.python || '')
-  if (explicit) return explicit
   const paths = enginePaths(settings.engine)
-  const candidates = process.platform === 'win32'
-    ? [
-        join(paths.root, 'env-gsv', 'Scripts', 'python.exe'),
-        join(paths.root, '.venv', 'Scripts', 'python.exe'),
-      ]
-    : [
-        join(paths.root, 'env-gsv', 'bin', 'python'),
-        join(paths.root, '.venv', 'bin', 'python'),
-      ]
-  for (const candidate of candidates) {
+  if (explicit) return /[\\/]/.test(explicit) ? resolve(paths.root, explicit) : explicit
+  const executable = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
+  for (const directory of ['env-gsv', '.venv', 'env']) {
+    const candidate = join(paths.root, directory, executable)
     if (existsSync(candidate)) return candidate
   }
   return 'python'
@@ -56,11 +49,18 @@ export function pythonFor(settings) {
 
 /** Last few lines of the engine log, for a start failure the user can act on. */
 function logTail(path, lines = 12) {
+  let fd
   try {
-    const text = readFileSync(path, 'utf8').trimEnd()
+    fd = openSync(path, 'r')
+    const size = fstatSync(fd).size
+    const tail = Buffer.alloc(Math.min(size, 8192))
+    const count = readSync(fd, tail, 0, tail.length, size - tail.length)
+    const text = tail.toString('utf8', 0, count).trimEnd()
     return text.split(/\r?\n/).slice(-lines).join('\n')
   } catch {
     return ''
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -80,7 +80,7 @@ function envFor(root) {
  * leave the real server holding the port.
  */
 export function stopEngine(child) {
-  if (!child || child.exitCode !== null || !child.pid) return
+  if (!child || child.exitCode !== null || child.signalCode || !child.pid) return
   if (process.platform === 'win32') {
     const result = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
       stdio: 'ignore',
@@ -113,12 +113,6 @@ function spawnEngine(settings, tracked) {
     '--port', String(settings.port),
     '--parent-pid', String(process.pid),
   ]
-  if (!settings.play) args.push('--no-play')
-  if (settings.backend) args.push('--backend', settings.backend)
-  if (settings.backendPython) args.push('--backend-python', settings.backendPython)
-  if (settings.device) args.push('--device', settings.device)
-  if (settings.model) args.push('--model', settings.model)
-  if (settings.voice) args.push('--voice', settings.voice)
 
   let logFd = 'ignore'
   try {
@@ -126,21 +120,19 @@ function spawnEngine(settings, tracked) {
   } catch {
     /* logging is best-effort */
   }
-  const child = spawn(python, args, {
-    cwd: paths.root,
-    stdio: ['ignore', logFd, logFd],
-    env: envFor(paths.root),
-    windowsHide: true,
-  })
-  if (typeof logFd === 'number') {
-    try {
-      closeSync(logFd)
-    } catch {
-      /* the child owns its copy now */
-    }
+  let child
+  try {
+    child = spawn(python, args, {
+      cwd: paths.root,
+      stdio: ['ignore', logFd, logFd],
+      env: envFor(paths.root),
+      windowsHide: true,
+    })
+  } finally {
+    if (typeof logFd === 'number') closeSync(logFd)
   }
-  tracked.add(child)
-  child.once('exit', () => tracked.delete(child))
+  tracked.children.add(child)
+  child.once('close', () => tracked.children.delete(child))
   child.on('error', (error) => {
     // `spawn` failures do not set exitCode, so surface them to waitForPort.
     child.dafiyuStartError = error
@@ -149,26 +141,53 @@ function spawnEngine(settings, tracked) {
   return { child, python, paths }
 }
 
-async function waitForPort(child, port, waitMs, logPath) {
+async function waitForPort(child, port, waitMs, logPath, signal) {
   const deadline = Date.now() + waitMs
   while (Date.now() < deadline) {
-    if (await portOpen(port)) return true
+    signal.throwIfAborted()
     if (child.dafiyuStartError) {
       throw new Error(`engine failed to start: ${child.dafiyuStartError.message}`)
     }
-    if (child.exitCode !== null) {
+    if (child.exitCode !== null || child.signalCode) {
       const tail = logTail(logPath)
       throw new Error(
         `engine exited with code ${child.exitCode}${tail ? `\n${tail}` : ''}`,
       )
     }
+    if (await portOpen(port)) return true
     await delay(300)
   }
   return false
 }
 
-/** One ask per port is enough; a tool call and a page warm-up can race. */
-const starting = new Map()
+/** A remount or process setting change invalidates outstanding starts and queued lines. */
+export class EngineSession {
+  children = new Set()
+  controller = new AbortController()
+  starting = null
+
+  stop() {
+    this.controller.abort()
+    for (const child of this.children) stopEngine(child)
+    this.children.clear()
+  }
+}
+
+function verifyRoot(settings, report) {
+  if (!report.ok) throw new Error(report.error || 'voice engine rejected the request')
+  const root = enginePaths(settings.engine).root
+  if (!report.root || !existsSync(root) || relative(realpathSync(root), report.root)) {
+    throw new Error(`Port ${settings.port} does not belong to the voice engine at ${root}. Check the port and folder.`)
+  }
+  return report
+}
+
+async function verifyEngine(settings, signal) {
+  const ping = await ask(settings.port, 'ping', {}, 10000, signal)
+  // Older protocol 2 engines only advertise their workspace in status.
+  const report = ping.ok && !ping.root ? await ask(settings.port, 'status', {}, 10000, signal) : ping
+  verifyRoot(settings, report)
+}
 
 /**
  * Start the engine if its port is closed. Children are tracked by the caller
@@ -177,25 +196,27 @@ const starting = new Map()
  */
 export async function ensureEngine(settings, tracked, options = {}) {
   const port = Number(settings.port)
-  if (await portOpen(port)) {
-    return { listening: true, started: false, port, root: expandHome(settings.engine) }
-  }
-  if (starting.has(port)) return starting.get(port)
-
-  const promise = (async () => {
-    let spawned
-    try {
-      spawned = spawnEngine(settings, tracked)
-    } catch (error) {
-      throw new Error(
-        `cannot start the voice engine: ${error instanceof Error ? error.message : String(error)}`,
-      )
+  if (settings.subtitlePort === port) throw new Error('引擎端口和字幕端口不能相同。')
+  const { signal } = tracked.controller
+  signal.throwIfAborted()
+  if (tracked.starting) return tracked.starting
+  tracked.starting = (async () => {
+    const open = await portOpen(port)
+    signal.throwIfAborted()
+    if (open) {
+      await verifyEngine(settings, signal)
+      return { listening: true, started: false, port, root: enginePaths(settings.engine).root }
     }
+    const spawned = spawnEngine(settings, tracked)
     const waitMs = options.waitMs ?? 180000
-    const listening = await waitForPort(spawned.child, port, waitMs, spawned.paths.log)
-    if (!listening) {
-      stopEngine(spawned.child)
-      throw new Error(`voice engine did not start on port ${port} within ${Math.round(waitMs / 1000)}s`)
+    try {
+      if (!await waitForPort(spawned.child, port, waitMs, spawned.paths.log, signal)) {
+        throw new Error(`voice engine did not start on port ${port} within ${Math.round(waitMs / 1000)}s`)
+      }
+      await verifyEngine(settings, signal)
+    } catch (error) {
+      if (!signal.aborted) stopEngine(spawned.child)
+      throw error
     }
     return {
       listening: true,
@@ -206,11 +227,10 @@ export async function ensureEngine(settings, tracked, options = {}) {
       python: spawned.python,
     }
   })()
-  starting.set(port, promise)
   try {
-    return await promise
+    return await tracked.starting
   } finally {
-    starting.delete(port)
+    tracked.starting = null
   }
 }
 
@@ -218,28 +238,37 @@ export async function ensureEngine(settings, tracked, options = {}) {
  * Send one JSON line and read one JSON line.
  * The protocol field is required: it is how an old daemon is rejected.
  */
-export function ask(port, method, payload = {}, timeoutMs = 300000) {
+export function ask(port, method, payload = {}, timeoutMs = 300000, signal) {
   return new Promise((resolve, reject) => {
-    const socket = connect({ host: '127.0.0.1', port })
+    signal?.throwIfAborted()
+    const line = JSON.stringify({ protocol: PROTOCOL, method, payload }) + '\n'
+    if (Buffer.byteLength(line) > 1024 * 1024) throw new Error('voice request too large')
+    const socket = connect({ host: '127.0.0.1', port, signal })
     socket.setEncoding('utf8')
     let buffer = ''
+    let bytes = 0
     let settled = false
     const finish = (error, value) => {
       if (settled) return
       settled = true
+      clearTimeout(timer)
       socket.destroy()
       if (error) reject(error)
       else resolve(value)
     }
     const timer = setTimeout(() => finish(new Error('voice engine timed out')), timeoutMs)
     socket.once('connect', () => {
-      socket.write(`${JSON.stringify({ protocol: PROTOCOL, method, payload })}\n`)
+      socket.write(line)
     })
     socket.on('data', (chunk) => {
-      buffer += chunk
-      if (!buffer.includes('\n')) return
-      clearTimeout(timer)
-      const line = buffer.slice(0, buffer.indexOf('\n')).trim()
+      bytes += Buffer.byteLength(chunk)
+      if (bytes > 8 * 1024 * 1024) return finish(new Error('voice engine reply too large'))
+      const end = chunk.indexOf('\n')
+      if (end < 0) {
+        buffer += chunk
+        return
+      }
+      const line = (buffer + chunk.slice(0, end)).trim()
       try {
         const reply = JSON.parse(line)
         if (reply.protocol !== PROTOCOL) {
@@ -255,11 +284,9 @@ export function ask(port, method, payload = {}, timeoutMs = 300000) {
       }
     })
     socket.once('error', (error) => {
-      clearTimeout(timer)
       finish(new Error(`voice engine connection failed: ${error.message}`))
     })
     socket.once('end', () => {
-      clearTimeout(timer)
       finish(new Error('voice engine closed the connection without a reply'))
     })
   })
@@ -275,7 +302,7 @@ export async function speakLine(settings, tracked, text, lang, options = {}) {
     play: settings.play,
     voice: settings.voice,
     volume: settings.volume,
-  }, options.timeoutMs ?? 300000)
+  }, options.timeoutMs ?? 300000, tracked.controller.signal)
   if (!reply || reply.ok !== true) {
     throw new Error(reply?.error || 'voice engine refused the line')
   }
@@ -285,19 +312,5 @@ export async function speakLine(settings, tracked, text, lang, options = {}) {
 /** Engine status when it is up; `null` when it is not (never starts it). */
 export async function engineStatus(settings, timeoutMs = 10000) {
   if (!(await portOpen(settings.port))) return null
-  return ask(settings.port, 'status', {}, timeoutMs)
-}
-
-/** Best-effort log path, exported for the page's error text. */
-export function engineLogPath(engine) {
-  return enginePaths(engine).log
-}
-
-/** File size is a useful "it is doing something" signal on the page. */
-export function logSize(engine) {
-  try {
-    return statSync(enginePaths(engine).log).size
-  } catch {
-    return 0
-  }
+  return verifyRoot(settings, await ask(settings.port, 'status', {}, timeoutMs))
 }

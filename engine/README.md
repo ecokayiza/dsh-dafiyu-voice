@@ -205,7 +205,7 @@ zip 的顶层是 `dafiyu/`，解压到另一台机器的 `engine/voices/` 下就
 {"protocol":2,"method":"speak","payload":{"text":"你好。","lang":"auto","play":true}}
 ```
 
-回复同样是一行 JSON，每个回复都带 `protocol` 和 `version`。方法有 `ping`、`status`、`warm`、`speak`、`shutdown`。`speak` 返回 `path`、`dur`、`engine`、`lang`、`voice`、`parts` 和 `play`。
+回复同样是一行 JSON，每个回复都带 `protocol` 和 `version`。请求须声明 `protocol: 2`。方法有 `ping`、`status`、`warm`、`speak`、`model.save`、`shutdown`。`speak` 返回 `path`、`dur`、`engine`、`lang`、`voice`、`parts` 和 `play`。
 
 字幕是独立的本地 HTTP 流，默认 `8793`：`GET /speech.json?since=<rev>` 会挂起最多两秒，状态是 `speaking` 或 `idle`。
 

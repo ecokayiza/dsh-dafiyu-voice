@@ -219,13 +219,13 @@ ffmpeg -i source.m4a -ac 1 -ar 32000 -vn vocals.wav
 
 建议 10–60 段、总时长 30–120 秒；每段 2–8 秒，开头结尾避开呼吸和爆音。分段越准，训练越稳。
 
-构建数据集：
+先生成训练配置。
 
 ```powershell
 & $py -m src train --voice dafiyu --plan C:\clips\segments.json --dry-run
 ```
 
-`--dry-run` 只写训练配置，方便先检查。正式训练去掉它：
+`--dry-run` 只写配置，跳过切片、预处理和训练。正式训练前先检查录音与分段计划。已有数据集时，`--force` 允许覆盖同名分段。其他 WAV 会保留，训练条目以 `train.list` 为准。
 
 ```powershell
 & $py -m src train --voice dafiyu --plan C:\clips\segments.json `
@@ -236,7 +236,7 @@ ffmpeg -i source.m4a -ac 1 -ar 32000 -vn vocals.wav
 `--python` 指向**装了 GPT-SoVITS 依赖**的解释器；不传就用当前引擎解释器。训练分两段：
 
 1. `prepare`：跑上游的 `1-get-text.py`、`2-get-hubert-wav32k.py`、`3-get-semantic.py`，产出 `2-name2text.txt` 和 `6-name2semantic.tsv`。
-2. `fit`：跑 `s2_train.py`（SoVITS）和 `s1_train.py`（GPT），把最新权重复制到 `voices/<id>/weights/v2/`，并更新 `voice.json` 的 `weights.v2`。
+2. `fit`：跑 `s2_train.py`（SoVITS）和 `s1_train.py`（GPT），只把本次生成或更新且名称匹配当前音色的权重复制到 `voices/<id>/weights/v2/`，并更新 `voice.json` 的 `weights.v2`。
 
 产物：
 

@@ -8,6 +8,7 @@ wavs plus `train.list` in `path|speaker|language|text` form.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -79,8 +80,10 @@ def build(
         except (KeyError, TypeError, ValueError) as error:
             raise WorkspaceError(f"segment {index} needs numeric start/end") from error
         text = str(item.get("text") or "").strip()
-        if end <= start or not text:
+        if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start or not text:
             raise WorkspaceError(f"segment {index} has an empty range or transcript")
+        if any(char in text for char in "|\r\n"):
+            raise WorkspaceError(f"segment {index} transcript contains a training-list delimiter")
         segments.append(Segment(start, end, text))
 
     root = (
@@ -94,18 +97,14 @@ def build(
     if list_path.exists() and not force:
         raise WorkspaceError(f"dataset already exists: {root} (pass --force to rebuild)")
     wavs = root / "wavs"
-    wavs.mkdir(parents=True, exist_ok=True)
-    for stale in wavs.glob("*.wav"):
-        stale.unlink()
-
     samples, rate = audio.load_wav(source_path)
     if rate != TARGET_RATE:
         samples = audio.resample(samples, rate, TARGET_RATE)
         rate = TARGET_RATE
     total_seconds = audio.duration(samples, rate)
 
-    rows: list[str] = []
-    kept_seconds = 0.0
+    # Validate every range and destination before touching a previously built dataset.
+    clips = []
     for index, segment in enumerate(segments, 1):
         if segment.end > total_seconds + 0.05:
             raise WorkspaceError(
@@ -115,11 +114,17 @@ def build(
         begin = max(0, int(segment.start * rate))
         finish = min(len(samples), int(segment.end * rate))
         piece = audio.trim_silence(samples[begin:finish], rate)
-        if piece.size == 0:
+        if not audio.peak(piece):
             raise WorkspaceError(f"segment {index} is silent")
-        piece = audio.normalize_peak(piece, 0.7)
         target = wavs / f"seg_{index:03d}.wav"
-        audio.save_wav(target, piece, rate)
+        if target.exists() and (not force or target.samefile(source_path)):
+            raise WorkspaceError(f"refusing to overwrite existing audio: {target}")
+        clips.append((target, piece, segment))
+
+    rows: list[str] = []
+    kept_seconds = 0.0
+    for target, piece, segment in clips:
+        audio.save_wav(target, audio.normalize_peak(piece, 0.7), rate)
         rows.append(f"{target}|{speaker}|{language}|{segment.text}")
         kept_seconds += audio.duration(piece, rate)
 

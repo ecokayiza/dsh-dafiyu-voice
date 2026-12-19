@@ -39,7 +39,7 @@ class WorkspaceError(RuntimeError):
 def _read_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise WorkspaceError(f"cannot read {path}: {error}") from error
     if not isinstance(data, dict):
         raise WorkspaceError(f"{path} must contain a JSON object")
@@ -97,7 +97,7 @@ class Voice:
         root = Path(directory)
         manifest = _read_json(root / MANIFEST)
         voice_id = str(manifest.get("id") or root.name)
-        if not VOICE_ID.match(voice_id):
+        if not VOICE_ID.fullmatch(voice_id):
             raise WorkspaceError(f"invalid voice id {voice_id!r} in {root / MANIFEST}")
 
         raw_samples = manifest.get("samples")
@@ -187,8 +187,12 @@ class Voice:
             },
             "root": str(self.root),
             "master": self.is_master,
-            "ready": any(sample.exists for sample in self.samples.values()),
+            "ready": self.ready,
         }
+
+    @property
+    def ready(self) -> bool:
+        return any(sample.exists and sample.text.strip() for sample in self.samples.values())
 
     @property
     def is_master(self) -> bool:
@@ -279,7 +283,7 @@ class Workspace:
         return voices, errors
 
     def voice(self, voice_id: str) -> Voice:
-        if not VOICE_ID.match(voice_id or ""):
+        if not VOICE_ID.fullmatch(voice_id or ""):
             raise WorkspaceError(f"invalid voice id {voice_id!r}")
         directory = self.voices_dir / voice_id
         if not (directory / MANIFEST).is_file():
@@ -298,6 +302,8 @@ class Workspace:
         in is enough — nothing is registered anywhere else.
         """
         if voice_id:
+            if not VOICE_ID.fullmatch(voice_id):
+                raise WorkspaceError(f"invalid voice id {voice_id!r}")
             directory = self.voices_dir / voice_id
             if (directory / MANIFEST).is_file():
                 return Voice.load(directory)
@@ -332,21 +338,34 @@ def import_voice(
     (GPT, SoVITS) checkpoint pair. The files are copied into the voice so a
     workspace stays self-contained when it is moved.
     """
-    if not VOICE_ID.match(voice_id or ""):
+    if not VOICE_ID.fullmatch(voice_id or ""):
         raise WorkspaceError("voice id must match [A-Za-z0-9][A-Za-z0-9_.-]*")
     if not samples:
         raise WorkspaceError("at least one reference sample is required")
     directory = workspace.voices_dir / voice_id
     if directory.exists() and not force:
         raise WorkspaceError(f"voice {voice_id!r} already exists (use --force to replace)")
+    # Check the entire import before creating a folder or replacing any reference.
+    for lang, (source, transcript) in samples.items():
+        if not VOICE_ID.fullmatch(lang):
+            raise WorkspaceError(f"invalid sample language {lang!r}")
+        if not transcript.strip():
+            raise WorkspaceError(f"reference transcript missing for {lang}")
+        if not Path(source).expanduser().is_file():
+            raise WorkspaceError(f"reference audio not found: {source}")
+    for version, (gpt, sovits) in (weights or {}).items():
+        if not VOICE_ID.fullmatch(version):
+            raise WorkspaceError(f"invalid weights version {version!r}")
+        if not Path(gpt).expanduser().is_file():
+            raise WorkspaceError(f"GPT weights not found: {gpt}")
+        if not Path(sovits).expanduser().is_file():
+            raise WorkspaceError(f"SoVITS weights not found: {sovits}")
     refs = directory / "refs"
     refs.mkdir(parents=True, exist_ok=True)
 
     manifest_samples: dict[str, dict[str, str]] = {}
     for lang, (source, transcript) in samples.items():
         source_path = Path(source).expanduser()
-        if not source_path.is_file():
-            raise WorkspaceError(f"reference audio not found: {source_path}")
         target = refs / f"{lang}{source_path.suffix.lower() or '.wav'}"
         shutil.copyfile(source_path, target)
         manifest_samples[lang] = {
@@ -358,10 +377,6 @@ def import_voice(
     manifest_weights: dict[str, dict[str, str]] = {}
     for version, pair in (weights or {}).items():
         gpt_source, sovits_source = Path(pair[0]).expanduser(), Path(pair[1]).expanduser()
-        if not gpt_source.is_file():
-            raise WorkspaceError(f"GPT weights not found: {gpt_source}")
-        if not sovits_source.is_file():
-            raise WorkspaceError(f"SoVITS weights not found: {sovits_source}")
         target_dir = directory / "weights" / version
         target_dir.mkdir(parents=True, exist_ok=True)
         gpt_target = target_dir / f"gpt{gpt_source.suffix.lower() or '.ckpt'}"
@@ -401,6 +416,8 @@ def export_voice(
     target = Path(output).expanduser() if output else workspace.out / f"{voice.id}-voice.zip"
     if target.is_dir() or target.suffix.lower() != ".zip":
         target = target / f"{voice.id}-voice.zip"
+    if target.resolve().is_relative_to(voice.root.resolve()):
+        raise WorkspaceError("export destination must be outside the voice folder")
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(voice.root.rglob("*")):

@@ -141,7 +141,7 @@ def load(path: str | os.PathLike[str], schema: Iterable[Mapping[str, Any]] | Non
         return defaults(schema)
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return defaults(schema)
     return clean(schema, data if isinstance(data, Mapping) else None)
 

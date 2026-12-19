@@ -101,7 +101,37 @@ def test_export_is_a_portable_voice_archive(workspace, voice, tmp_path):
 
 def test_voice_ids_are_validated(workspace):
     with pytest.raises(WorkspaceError, match="voice id"):
+        workspace.resolve("../escape")
+    with pytest.raises(WorkspaceError, match="voice id"):
         workspace.voice("../escape")
     with pytest.raises(WorkspaceError, match="not found"):
         workspace.voice("missing")
+
+
+def test_import_checks_every_input_before_copying(workspace, voice, tmp_path):
+    replacement = tmp_path / "new.wav"
+    replacement.write_bytes(b"new")
+    original = voice.sample("zh").audio.read_bytes()
+    with pytest.raises(WorkspaceError, match="not found"):
+        import_voice(workspace, voice.id, "Tester", {
+            "zh": (replacement, "new"), "ja": (tmp_path / "missing.wav", "missing"),
+        }, force=True)
+    assert voice.sample("zh").audio.read_bytes() == original
+    with pytest.raises(WorkspaceError, match="language"):
+        import_voice(workspace, "other", "", {"../other": (replacement, "hello")})
+    assert not (workspace.voices_dir / "other").exists()
+
+
+def test_export_rejects_an_archive_inside_the_voice(workspace, voice):
+    with pytest.raises(WorkspaceError, match="outside"):
+        export_voice(workspace, voice.id, voice.root / "release.zip")
+
+
+def test_bad_encoding_does_not_hide_other_voices(workspace, voice):
+    broken = workspace.voices_dir / "broken"
+    broken.mkdir()
+    (broken / "voice.json").write_bytes(b"\xff")
+    voices, errors = workspace.voices()
+    assert [item.id for item in voices] == [voice.id]
+    assert len(errors) == 1
 
