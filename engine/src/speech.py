@@ -193,12 +193,16 @@ def language_runs(text: str) -> list[tuple[str, str]]:
 
 
 def language_parts(
-    text: str, min_chars: int = 12, max_chars: int = 26
+    text: str, min_chars: int = 12, max_chars: int = 26, *, lang: str = "auto"
 ) -> list[tuple[str, str]]:
     """Split a line into ``(part, language)`` pairs for per-language synthesis."""
     parts: list[tuple[str, str]] = []
-    for language, run in language_runs(text):
-        for part in split_parts(run, min_chars, max_chars):
+    runs = language_runs(text) if lang == "auto" else [(lang, text)]
+    for language, run in runs:
+        # English takes roughly three letters per CJK character at equal
+        # duration (see estimate_seconds). Keep the global 120-character cap.
+        limit = min(120, max_chars * 3) if language == "en" else max_chars
+        for part in split_parts(run, min_chars, limit):
             parts.append((part, language))
     return parts
 
@@ -282,7 +286,7 @@ def stats(text: str) -> dict[str, float | int]:
         "cjk": count_cjk(cleaned),
         "latin": count_latin(cleaned),
         "seconds": round(estimate_seconds(cleaned), 2),
-        "parts": len(split_parts(cleaned)),
+        "parts": len(language_parts(cleaned)),
         "lang": detect_lang(cleaned),
         "punctuation": len(_PUNCT.findall(cleaned)),
     }

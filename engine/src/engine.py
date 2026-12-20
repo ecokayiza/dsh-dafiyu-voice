@@ -175,6 +175,8 @@ class VoiceEngine:
             voice_error = str(error)
 
         name = self.backend_name(selected)
+        if name == "gpt-sovits" and selected and config.model == "auto" and selected.weights:
+            voice_info["weights_fallback"] = selected.weights_for(config.version, "auto") is None
         try:
             backend = self.backend(selected)
             missing = list(backend.check())
@@ -288,10 +290,7 @@ class VoiceEngine:
             gain = max(0.0, min(1.0, float(request["volume"])))
         out = self._output_path(request.get("out"))
 
-        if lang == "auto":
-            parts = speech.language_parts(text, config.part_min, config.part_max)
-        else:
-            parts = [(part, lang) for part in speech.split_parts(text, config.part_min, config.part_max)]
+        parts = speech.language_parts(text, config.part_min, config.part_max, lang=lang)
         if not parts:
             raise EngineError("nothing speakable after normalisation")
 

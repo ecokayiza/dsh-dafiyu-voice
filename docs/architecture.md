@@ -16,3 +16,5 @@
 `server.py` 先监听端口。监听线程直接响应 `ping`，单个工作线程预热模型并按序处理其他请求。播放线程独立运行，播放当前句时可预先排入下一句。片段异常时返回段号和语言，已入队的有效音频继续播放，未完成的整句不写入 WAV。
 
 详见[协议与配置](../engine/docs/ARCHITECTURE.md)和[音色工作流](../engine/docs/VOICE_CLONING.md)。
+
+`speech.language_parts` 统一处理自动和指定语言的分段。英文分段上限为 `min(120, 3 × part_max)`。`engine.py` 优先选用同语种参考音频。自动模式下，若音色声明的 GPT-SoVITS 权重不可用，状态字段 `voice.weights_fallback` 提醒设置页显示基础模型提示。

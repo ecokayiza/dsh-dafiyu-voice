@@ -96,9 +96,11 @@ class Voice:
     def load(cls, directory: str | os.PathLike[str]) -> "Voice":
         root = Path(directory)
         manifest = _read_json(root / MANIFEST)
-        voice_id = str(manifest.get("id") or root.name)
+        # The folder is the voice: copying or renaming it is all that is
+        # needed. A manifest id is descriptive only and cannot redirect lookups.
+        voice_id = root.name
         if not VOICE_ID.fullmatch(voice_id):
-            raise WorkspaceError(f"invalid voice id {voice_id!r} in {root / MANIFEST}")
+            raise WorkspaceError(f"invalid voice id {voice_id!r} from folder {root}")
 
         raw_samples = manifest.get("samples")
         samples: dict[str, Sample] = {}

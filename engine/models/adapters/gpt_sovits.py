@@ -513,6 +513,10 @@ def _usable(samples: np.ndarray, rate: int, text: str, speed: float, lang: str =
         need = len(body) / (7 * speed)
     else:
         need = speech.estimate_seconds(text, minimum=0.16) / speed
+        # Kana and kanji counts only approximate spoken length. Allow a
+        # small margin for fluent Japanese, bounded even on long phrases.
+        if lang == "ja" and speech.count_cjk(body) >= 6:
+            need -= min(0.12, need * 0.05)
     if span < need:
         logger.warning("speech span %.2fs below %.2fs; peak %.3f", span, need, level)
         return False

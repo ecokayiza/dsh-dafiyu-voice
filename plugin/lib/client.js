@@ -260,7 +260,7 @@ window.__ModuleLoader__.load({
       { key: 'volume', label: '音量', range: [0, 1, 0.05], hint: '播放增益 0 到 1，写出的 wav 保持满电平。' },
       { key: 'speed', label: '语速', min: 0.5, max: 2, step: 0.05, hint: '1.0 是参考音色的语速，调大更急促。' },
       { key: 'partMin', label: '最短分段', min: 4, max: 60, step: 1, hint: '短于这么多字的片段会和上一句合并。' },
-      { key: 'partMax', label: '最长分段', min: 8, max: 120, step: 1, hint: '逗号只在这一段够长之后才断句。' },
+      { key: 'partMax', label: '最长分段', min: 8, max: 120, step: 1, hint: '英文按三倍字符数分段，最多 120 个字符。' },
     ]
 
     const STRINGS = ['engine', 'python', 'voice', 'backend', 'backendPython', 'model', 'device', 'backendRoot', 'persona']
@@ -720,6 +720,9 @@ window.__ModuleLoader__.load({
             : null,
           value.listening && value.settings.subtitlePort && value.engine?.subtitle_port === 0
             ? React.createElement('p', { style: hintStyle }, '字幕服务未启动，请检查字幕端口是否被占用。')
+            : null,
+          value.engine?.voice?.weights_fallback
+            ? React.createElement('p', { style: hintStyle }, '当前使用基础模型。请检查音色配置中的两个权重文件路径。')
             : null,
           missing.length
             ? React.createElement('div', {
