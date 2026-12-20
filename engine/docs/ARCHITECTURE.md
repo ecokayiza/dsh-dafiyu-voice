@@ -86,6 +86,8 @@ dsh-dafiyu-voice/
 
 服务端检查每个非空请求的 `protocol` 和 `payload`。插件发送语音前用 `ping` 核对引擎目录，旧版协议 2 引擎通过 `status` 提供目录。
 
+端口绑定成功后，工作线程才开始预热。监听线程直接响应 `ping`，模型预热和长句合成期间仍可核对目录。其余请求按接收顺序处理，最多等待 8 个请求，超出时返回 `voice queue is full`。端口可达只表示服务已启动，模型是否加载看 `status.backend.loaded`。
+
 ### 2.2 engine → voice：`voice.json`
 
 ```json

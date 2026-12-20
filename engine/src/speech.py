@@ -44,7 +44,10 @@ def normalize(text: str) -> str:
     """NFKC-fold full-width forms, then sanitise. Pure, so it is cached."""
     if not text:
         return ""
-    return sanitize(unicodedata.normalize("NFKC", text))
+    # NFKC turns a Chinese ellipsis into three periods. Treat a run as one
+    # pause, including when a closing quote separates it from the next clause.
+    folded = unicodedata.normalize("NFKC", text)
+    return sanitize(re.sub(r"\.{3,}", "…", folded))
 
 
 def _hard_split(part: str, limit: int) -> list[str]:
@@ -70,6 +73,9 @@ def _separate(left: str, right: str) -> bool:
     if left[-1] not in TERMINALS + ",":
         return False
     before, after = count_cjk(left), count_cjk(right)
+    if before == 1 and left.endswith(","):
+        # A lone interjection often produces only a click in isolation.
+        return False
     return min(before, after) >= 4 or (min(before, after) > 0 and max(before, after) >= 6)
 
 
@@ -207,6 +213,8 @@ def close_sentence(text: str, lang: str = "zh") -> str:
     cleaned = text.strip()
     if not cleaned:
         return ""
+    if cleaned.endswith("…"):
+        return cleaned[:-1] + ("." if lang == "en" else "。")
     if lang == "en" and cleaned.endswith("。"):
         return cleaned[:-1] + "."
     if cleaned[-1] in TERMINALS or cleaned.endswith("."):

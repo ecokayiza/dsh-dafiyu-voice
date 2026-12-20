@@ -54,7 +54,8 @@ def fit(
     log_dir = tree / "Logs" / voice_id
     experiment_dir = workspace.work / "training" / voice_id
     experiment_dir.mkdir(parents=True, exist_ok=True)
-    log_dir.mkdir(parents=True, exist_ok=True)
+    # The v2 trainer moves both checkpoints here without creating the directory.
+    (log_dir / "logs_s2_v2").mkdir(parents=True, exist_ok=True)
 
     s2_config = _build_s2(
         tree,

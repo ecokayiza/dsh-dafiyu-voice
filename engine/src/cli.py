@@ -184,16 +184,12 @@ def _cmd_serve(args) -> int:
     if overrides:
         config = dataclasses.replace(config, **overrides)
     engine = VoiceEngine(workspace.root, config)
-    if not args.no_warm:
-        try:
-            engine.warm()
-        except Exception as error:  # keep the port up so the UI can explain why
-            LOGGER.warning("warm-up failed: %s", error)
     from .server import run
 
     return run(
         engine,
         config.port,
+        warm=not args.no_warm,
         parent_pid=args.parent_pid,
         idle_timeout=args.idle_timeout,
     )

@@ -1,9 +1,8 @@
 """The TCP daemon: bind, accept one JSON line, answer one JSON line.
 
-Request handling is serialised. Speech is a long job and two concurrent takes
-would fight over the same GPT-SoVITS instance and the same speaker queue, so a
-second `speak` waits its turn. `ping`/`status` are cheap but also wait; the
-plugin must verify the returned protocol and workspace before sending speech.
+One FIFO worker owns the model, config and playback queue. The listener
+answers stateless pings immediately so a slow render cannot make another
+client time out while verifying the workspace.
 """
 
 from __future__ import annotations
@@ -11,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import queue
 import signal
 import socket
 import sys
@@ -36,6 +36,7 @@ class Server:
         host: str = HOST,
         parent_pid: int | None = None,
         idle_timeout: float = 0.0,
+        warm: bool = False,
     ):
         self.engine = engine
         self.port = int(port)
@@ -43,6 +44,8 @@ class Server:
         self.parent_pid = parent_pid
         self.idle_timeout = float(idle_timeout or 0)
         self._stop = threading.Event()
+        self._warm = warm
+        self._working = False
         self._last_activity = time.monotonic()
 
     # ------------------------------------------------------------------ sockets
@@ -74,52 +77,82 @@ class Server:
         return 0
 
     def _loop(self, listener: socket.socket) -> None:
-        while not self._stop.is_set():
-            try:
-                connection, _ = listener.accept()
-            except socket.timeout:
-                if self._should_idle():
-                    logger.info("idle timeout; stopping")
+        jobs = queue.Queue(maxsize=8)
+        worker = threading.Thread(target=self._work, args=(jobs,), name="dafiyu-synth")
+        worker.start()
+        try:
+            while not self._stop.is_set():
+                try:
+                    connection, _ = listener.accept()
+                except socket.timeout:
+                    if jobs.empty() and self._should_idle():
+                        logger.info("idle timeout; stopping")
+                        return
+                    continue
+                except OSError:
                     return
-                continue
-            except OSError:
-                return
-            self._last_activity = time.monotonic()
-            with connection:
-                self._handle(connection)
-            if self._stop.is_set():
-                return
+                self._last_activity = time.monotonic()
+                request = self._receive(connection)
+                if request is None:
+                    connection.close()
+                    continue
+                method = str(request.get("method") or "").strip()
+                if method == "ping":
+                    with connection:
+                        _reply(connection, self.engine.handle(request))
+                    continue
+                try:
+                    jobs.put_nowait((connection, request))
+                except queue.Full:
+                    with connection:
+                        _reply(connection, {"ok": False, "error": "voice queue is full"})
+                    continue
+                if method == "shutdown":
+                    self._stop.set()
+                    return
+        finally:
+            jobs.put(None)
+            worker.join()
 
-    def _handle(self, connection: socket.socket) -> None:
-        connection.settimeout(CLIENT_TIMEOUT)
+    def _work(self, jobs: queue.Queue) -> None:
+        # Bind the port and install the parent watcher before allocating GPU
+        # memory. Warm and render on the same thread, in order.
+        if self._warm:
+            self._working = True
+            result = self.engine.handle({"method": "warm"})
+            if not result["ok"]:
+                logger.warning("warm-up failed: %s", result["error"])
+            self._last_activity = time.monotonic()
+            self._working = False
+        while (job := jobs.get()) is not None:
+            connection, request = job
+            self._working = True
+            with connection:
+                _reply(connection, self.engine.handle(request))
+            self._last_activity = time.monotonic()
+            self._working = False
+
+    @staticmethod
+    def _receive(connection: socket.socket) -> dict | None:
         try:
+            connection.settimeout(CLIENT_TIMEOUT)
             raw = _read_line(connection)
-        except OSError:
-            return
-        except protocol.ProtocolError as error:
-            _reply(connection, {"ok": False, "error": str(error)})
-            return
-        if not raw.strip():
-            # Readiness probe: accepting and closing is the whole contract.
-            return
-        try:
+            if not raw.strip():
+                return None  # TCP readiness probe
             request = protocol.decode(raw)
             if request.get("protocol") != PROTOCOL:
                 raise protocol.ProtocolError(f"expected protocol {PROTOCOL}")
             if not isinstance(request.get("payload", {}), dict):
                 raise protocol.ProtocolError("payload must be an object")
+            return request
+        except OSError:
+            return None
         except protocol.ProtocolError as error:
             _reply(connection, {"ok": False, "error": str(error)})
-            return
-
-        method = str(request.get("method") or "").strip()
-        reply = self.engine.handle(request)
-        _reply(connection, reply)
-        if method == "shutdown":
-            self._stop.set()
+            return None
 
     def _should_idle(self) -> bool:
-        if self.idle_timeout <= 0 or self.engine.busy:
+        if self.idle_timeout <= 0 or self._working or self.engine.busy:
             return False
         return (time.monotonic() - self._last_activity) >= self.idle_timeout
 
@@ -183,6 +216,8 @@ def _read_line(connection: socket.socket) -> bytes:
 def _reply(connection: socket.socket, payload: dict) -> None:
     try:
         connection.sendall(protocol.encode({**payload, "protocol": PROTOCOL, "version": __version__}))
+    except UnicodeEncodeError:
+        _reply(connection, {"ok": False, "error": "invalid Unicode in reply"})
     except OSError:
         logger.debug("client went away before the reply", exc_info=True)
 

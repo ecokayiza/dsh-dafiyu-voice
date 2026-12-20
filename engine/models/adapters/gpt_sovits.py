@@ -15,6 +15,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -350,7 +351,23 @@ class GptSovitsBackend:
                 work.mkdir(parents=True, exist_ok=True)
                 tts_config = TTS_Config({"custom": settings})
                 tts_config.configs_path = str(work / "tts_infer.yaml")
-                self._tts = TTS(tts_config)
+
+                class StreamingTTS(TTS):
+                    # Upstream runs a full Python GC and flushes CUDA after
+                    # every fragment. Reuse allocations during a burst of v2
+                    # speech, retaining periodic cleanup and failure cleanup.
+                    _last_cleanup = time.monotonic()
+
+                    def empty_cache(self):
+                        if (
+                            self.configs.version != "v2"
+                            or sys.exc_info()[0] is not None
+                            or time.monotonic() - self._last_cleanup >= 10
+                        ):
+                            super().empty_cache()
+                            self._last_cleanup = time.monotonic()
+
+                self._tts = StreamingTTS(tts_config)
                 self._weights_key = (settings["t2s_weights_path"], settings["vits_weights_path"])
             logger.info("GPT-SoVITS loaded on %s", self.device)
         except Exception as error:
@@ -431,7 +448,7 @@ class GptSovitsBackend:
                 if rate is not None and sr != rate:
                     raise BackendError("inconsistent sample rates within a phrase")
                 rate = sr
-                if not _usable(samples, sr, part, config.speed):
+                if not _usable(samples, sr, part, config.speed, text_lang):
                     break
                 rendered.append(samples)
             else:
@@ -473,7 +490,7 @@ class GptSovitsBackend:
             raise BackendError("speech was silent or too short after all attempts")
 
 
-def _usable(samples: np.ndarray, rate: int, text: str, speed: float) -> bool:
+def _usable(samples: np.ndarray, rate: int, text: str, speed: float, lang: str = "zh") -> bool:
     """Ignore edge silence and cap the contribution of internal pauses."""
     if not samples.size or rate <= 0:
         return False
@@ -488,9 +505,14 @@ def _usable(samples: np.ndarray, rate: int, text: str, speed: float) -> bool:
     gaps = (np.diff(active) - 1) * frame
     end = min((active[-1] + 1) * frame, len(samples))
     span = (end - active[0] * frame - np.maximum(gaps - 0.2 * rate, 0).sum()) / rate
-    # Short interjections and individual letters need less than the old 0.5 s
-    # floor, which included a 0.3 s pause. Keep the estimated floor for prose.
-    need = speech.estimate_seconds(text, minimum=0.16) / speed
+    # A fluent standalone Chinese clause can run at seven syllables/sec.
+    # Keep the stricter guard for mixed runs, very short words and compound
+    # phrases where one clause could mask the loss of another.
+    body = text.rstrip(speech.TERMINALS + ".")
+    if lang == "zh" and len(body) >= 4 and speech.count_cjk(body) == len(body):
+        need = len(body) / (7 * speed)
+    else:
+        need = speech.estimate_seconds(text, minimum=0.16) / speed
     if span < need:
         logger.warning("speech span %.2fs below %.2fs; peak %.3f", span, need, level)
         return False
@@ -509,8 +531,16 @@ def _resegment(text: str, lang: str) -> list[str]:
         and speech.count_cjk(text[middle:]) >= 4
         and speech.count_cjk(text[middle - 1:middle + 1]) == 2
     ):
-        # Keep at least four syllabic characters on each side, ignoring punctuation.
-        cut = middle
+        # Use the same tokenizer as the installed GPT-SoVITS Chinese front
+        # end. Avoid cutting compounds such as 早上 and 笔记本 in half.
+        if lang == "zh" and "jieba_fast" in sys.modules:
+            boundaries = [end for _, _, end in sys.modules["jieba_fast"].tokenize(text)
+                          if speech.count_cjk(text[:end]) >= 3 and speech.count_cjk(text[end:]) >= 3]
+            if not boundaries:
+                return [text]
+            cut = min(boundaries, key=lambda i: abs(i - middle))
+        else:
+            cut = middle
     else:
         return [text]
     return [speech.close_sentence(half.strip(), lang) for half in (text[:cut], text[cut:])]
