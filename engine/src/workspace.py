@@ -151,9 +151,11 @@ class Voice:
         )
 
     def sample(self, lang: str | None) -> Sample:
-        """Reference clip for a language, falling back to Chinese then any."""
+        """Select a reference for normal synthesis and per-language recovery."""
         if lang and lang in self.samples:
             return self.samples[lang]
+        if lang == "en" and "ja" in self.samples:
+            return self.samples["ja"]
         if "zh" in self.samples:
             return self.samples["zh"]
         if not self.samples:

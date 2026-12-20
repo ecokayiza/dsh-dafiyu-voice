@@ -58,8 +58,8 @@ export function createSpeakTool(getSettings, getSession, hooks = {}) {
       lang: {
         type: 'string',
         enum: ['zh', 'ja', 'en', 'auto'],
-        description: 'Language of the line; defaults to auto. "auto" lets the engine '
-          + 'detect it per fragment, which is the right choice for mixed lines.',
+        description: 'Use auto (default) for mixed Chinese, English and Japanese. '
+          + 'Choose a specific language to guide pronunciation of the whole line.',
       },
     },
     output: {

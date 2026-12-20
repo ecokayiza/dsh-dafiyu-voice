@@ -9,6 +9,8 @@ at runtime. An adapter is a small module with:
   ``engine_root``, ``options`` and ``python`` keyword arguments;
 * ``check()``, ``warm()``, ``render(...)`` and optional ``close()`` /
   ``check_voice(voice, config)`` / ``warm_voice(voice, config)`` / ``train(...)`` methods.
+* Set ``native_mixed = True`` to accept mixed sentences with ``text_lang="auto"``.
+  Other adapters receive one explicit language per part.
 
 Adding a model therefore never edits ``src``.
 """

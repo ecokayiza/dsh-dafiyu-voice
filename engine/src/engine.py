@@ -18,7 +18,7 @@ from . import PROTOCOL, __version__, audio, model_options, speech
 from .backends import BackendError, catalog, create, schema
 from .config import Config, ConfigError
 from .playback import Speaker
-from .workspace import Workspace, WorkspaceError, Voice
+from .workspace import Sample, Workspace, WorkspaceError, Voice
 from .subtitles import SubtitleFeed, SubtitleState
 
 logger = logging.getLogger("dafiyu.engine")
@@ -290,18 +290,22 @@ class VoiceEngine:
             gain = max(0.0, min(1.0, float(request["volume"])))
         out = self._output_path(request.get("out"))
 
-        parts = speech.language_parts(text, config.part_min, config.part_max, lang=lang)
+        backend = self.backend(voice)
+        parts = speech.language_parts(
+            text, config.part_min, config.part_max, lang=lang,
+            native_mixed=getattr(backend, "native_mixed", False),
+        )
         if not parts:
             raise EngineError("nothing speakable after normalisation")
 
-        cache: dict[str, Any] = {}
-
-        def sample_for(language: str) -> Any:
-            language = language if language in ("zh", "ja", "en") else "zh"
-            # Without an English clip, a Japanese reference handles Latin
-            # letters much better than a Chinese one for this checkpoint.
-            if language == "en" and "en" not in voice.samples and "ja" in voice.samples:
-                language = "ja"
+        # Validate references before playback and reuse them for the whole line.
+        cache: dict[str, Sample] = {}
+        plan: list[tuple[str, str, Sample]] = []
+        for part, part_lang in parts:
+            language = part_lang
+            if language == "auto":
+                # Anchor the sentence to its first Chinese or Japanese run.
+                language = next(lang for lang, _ in speech.language_runs(part) if lang != "en")
             if language not in cache:
                 candidate = voice.sample(language)
                 if not candidate.exists:
@@ -309,22 +313,15 @@ class VoiceEngine:
                 if not candidate.text.strip():
                     raise EngineError(f"reference transcript missing for voice {voice.id!r}")
                 cache[language] = candidate
-            return cache[language]
+            plan.append((part, part_lang, cache[language]))
 
-        # Validate every reference before starting playback so a missing clip
-        # cannot leave half a line playing.
-        for _, part_lang in parts:
-            sample_for(part_lang)
-
-        backend = self.backend(voice)
         engine_name = str(getattr(backend, "name", self.backend_name(voice)))
         self._busy = True
         pieces: list = []
         rate = 0
         opened = False
         try:
-            for index, (part, part_lang) in enumerate(parts):
-                sample = sample_for(part_lang)
+            for index, (part, part_lang, sample) in enumerate(plan):
                 prompt_lang = sample.lang if sample.lang in ("zh", "ja", "en") else "zh"
                 try:
                     samples, part_rate = backend.render(

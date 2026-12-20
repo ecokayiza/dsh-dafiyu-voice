@@ -122,9 +122,8 @@ engine/models/my-tts/                 模型树
 - CUDA 第一次合成包含 kernel / CUDA graph 编译，单看首句并不快；预热后同一句约 **5.5×** 于 CPU。
 - CPU 加载快、首句稳定，适合偶尔说一句；CUDA 适合连续多句、长文本或常驻 daemon。
 - 两份输出都是 32 kHz、无削波；RMS 约 0.085，峰值 0.45–0.59。
-- 引擎会按语言把一行拆成 `en / zh / ja` 连续片段，逐段选择参考音色和 G2P；`Hello！我是大肥鱼，仕事、頑張ろう！` 会得到三段而不是整段按日文处理。详见 [VOICE_CLONING.md](VOICE_CLONING.md#31-中英日混排)。
-- GPT-SoVITS 的微调 GPT 在生僻句子上可能提前 EOS（很短的静音 take）；适配器会保留微调 SoVITS 的音色，用底模 GPT 重试一次，日志里会看到 `stock GPT + fine-tuned SoVITS`。
-- 上表是整行合成；加入语言切段后，同一句会拆成 3 段并可能重试，总耗时略高于表中。分段后的输出可以用 `python -m src say` 在本地重新生成；仓库不包含音频文件。
+- 以上为整行合成的历史测量。当前 GPT-SoVITS 在自动模式下按句处理，混合句优先一次合成。详见[中英日混排](VOICE_CLONING.md#31-中英日混排)。
+- 静音或过短的混合句先按语种恢复。重试耗尽后，若有可用的基础 GPT，则保留所选 SoVITS 权重，改用基础 GPT 再尝试。
 
 ## 7. 参考链接
 

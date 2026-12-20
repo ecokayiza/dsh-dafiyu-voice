@@ -206,7 +206,7 @@ DSH 会话
                       ├─ voice()           读 voices/<id>/voice.json
                       ├─ backend()         读 models/adapters/<name>.json
                       │    └─ create()     加载适配器
-                      ├─ speech.language_parts()  按 en/zh/ja 切段、逐段选参考
+                      ├─ speech.language_parts()  根据适配器能力保留混合句或按语种切段
                       ├─ backend.render()  逐段合成（必要时适配器内部回退权重）
                       ├─ Speaker.enqueue() 按 volume 逐段播放
                       │    └─ SubtitleFeed.publish() → 8793

@@ -21,8 +21,9 @@ _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _KANA = re.compile(r"[\u3040-\u30ff]")
 _HANGUL = re.compile(r"[\uac00-\ud7af]")
 _CJK_CHAR = rf"(?:{_CJK.pattern}|{_KANA.pattern}|{_HANGUL.pattern})"
+_SENTENCE = re.compile(rf"(?<=[{TERMINALS}])|(?<=\.)(?=\s)")
 _BREAK = re.compile(
-    rf"(?<=[{TERMINALS}])|(?<=\.)(?=\s)|(?<={_CJK_CHAR},)(?= *{_CJK_CHAR})"
+    rf"{_SENTENCE.pattern}|(?<={_CJK_CHAR},)(?= *{_CJK_CHAR})"
 )
 _ALPHA = re.compile(r"[A-Za-z]")
 _LATIN = re.compile(r"[0-9A-Za-z]")
@@ -192,18 +193,44 @@ def language_runs(text: str) -> list[tuple[str, str]]:
     return runs
 
 
-def language_parts(
-    text: str, min_chars: int = 12, max_chars: int = 26, *, lang: str = "auto"
+def _split_runs(
+    runs: list[tuple[str, str]], min_chars: int, max_chars: int
 ) -> list[tuple[str, str]]:
-    """Split a line into ``(part, language)`` pairs for per-language synthesis."""
-    parts: list[tuple[str, str]] = []
-    runs = language_runs(text) if lang == "auto" else [(lang, text)]
+    parts = []
     for language, run in runs:
         # English takes roughly three letters per CJK character at equal
         # duration (see estimate_seconds). Keep the global 120-character cap.
         limit = min(120, max_chars * 3) if language == "en" else max_chars
         for part in split_parts(run, min_chars, limit):
             parts.append((part, language))
+    return parts
+
+
+def language_parts(
+    text: str, min_chars: int = 12, max_chars: int = 26, *,
+    lang: str = "auto", native_mixed: bool = False,
+) -> list[tuple[str, str]]:
+    """Reserve the auto tag for a mixed sentence the backend can speak in one pass."""
+    if lang != "auto":
+        return _split_runs([(lang, text)], min_chars, max_chars)
+    runs = language_runs(text)
+    if not native_mixed or len(runs) < 2:
+        return _split_runs(runs, min_chars, max_chars)
+
+    cleaned = normalize(text)
+    parts = []
+    for sentence in _SENTENCE.split(cleaned):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        fragments = runs if sentence == cleaned else language_runs(sentence)
+        # Keep the same streaming budget across scripts. A language switch
+        # alone is not a reason to insert a pause or change the voice.
+        units = 3 * count_cjk(sentence) + count_latin(sentence)
+        if len(fragments) > 1 and len(sentence) <= 120 and units <= 3 * max_chars:
+            parts.append((sentence, "auto"))
+        else:
+            parts.extend(_split_runs(fragments, min_chars, max_chars))
     return parts
 
 
@@ -217,6 +244,9 @@ def close_sentence(text: str, lang: str = "zh") -> str:
     cleaned = text.strip()
     if not cleaned:
         return ""
+    if lang == "auto":
+        # The English normalizer drops these marks at script boundaries.
+        cleaned = re.sub(r"(?<=[A-Za-z])[:、]", ",", cleaned)
     if cleaned.endswith("…"):
         return cleaned[:-1] + ("." if lang == "en" else "。")
     if lang == "en" and cleaned.endswith("。"):
@@ -286,7 +316,7 @@ def stats(text: str) -> dict[str, float | int]:
         "cjk": count_cjk(cleaned),
         "latin": count_latin(cleaned),
         "seconds": round(estimate_seconds(cleaned), 2),
-        "parts": len(language_parts(cleaned)),
+        "parts": len(language_parts(cleaned, native_mixed=True)),
         "lang": detect_lang(cleaned),
         "punctuation": len(_PUNCT.findall(cleaned)),
     }

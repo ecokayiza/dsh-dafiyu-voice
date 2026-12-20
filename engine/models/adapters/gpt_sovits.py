@@ -177,6 +177,7 @@ def _at_tree(path: Path):
 
 
 class GptSovitsBackend:
+    native_mixed = True
     name = NAME
     title = TITLE
 
@@ -401,6 +402,7 @@ class GptSovitsBackend:
         reference: Sample,
         prompt_lang: str,
         config: Config,
+        attempt_offset: int = 0,
     ) -> tuple | None:
         """Retry a short take without reloading the model or replaying its prefix."""
         options = self.options
@@ -423,12 +425,12 @@ class GptSovitsBackend:
             "sample_steps": int(options.get("steps", 16)),
             "super_sampling": False,
         }
-        for attempt in range(attempts):
+        for attempt in range(attempt_offset, attempts):
             # The accelerated v2 decoder can emit EOS after a single token.
             # Its ordinary decoder masks EOS for the first several tokens.
-            accelerated = attempt == 0
+            accelerated = attempt == attempt_offset
             parts = [text]
-            if attempt and attempt == attempts - 1:
+            if not accelerated and attempt == attempts - 1:
                 parts = _resegment(text, text_lang)
             rendered = []
             rate = None
@@ -449,11 +451,37 @@ class GptSovitsBackend:
                     raise BackendError("inconsistent sample rates within a phrase")
                 rate = sr
                 if not _usable(samples, sr, part, config.speed, text_lang):
+                    # Recover a failed mixed sentence with explicit languages
+                    # instead of repeatedly guessing the same boundaries.
+                    if text_lang == "auto":
+                        return None
                     break
                 rendered.append(samples)
             else:
                 return (rendered[0] if len(rendered) == 1 else np.concatenate(rendered)), rate
         return None
+
+    def _recover_mixed(self, tts, text: str, voice: Voice, config: Config) -> tuple | None:
+        """Spend the remaining attempts per run. Publish only a complete sentence."""
+        parts = speech.language_parts(text, config.part_min, config.part_max)
+        rendered = []
+        rate = None
+        for part, language in parts:
+            sample = voice.sample(language)
+            if not sample.exists or not sample.text.strip():
+                raise BackendError(f"missing {sample.lang} reference audio or transcript")
+            result = self._attempt(
+                tts, text=speech.close_sentence(part, language), text_lang=language,
+                reference=sample, prompt_lang=sample.lang, config=config, attempt_offset=1,
+            )
+            if result is None:
+                return None
+            audio_part, sr = result
+            if rate is not None and sr != rate:
+                raise BackendError("inconsistent sample rates within a mixed sentence")
+            rendered.append(audio_part)
+            rate = sr
+        return np.concatenate(rendered), rate
 
     def render(
         self,
@@ -485,6 +513,8 @@ class GptSovitsBackend:
                     tts, text=text, text_lang=text_lang, reference=reference,
                     prompt_lang=prompt_lang, config=config,
                 )
+                if result is None and text_lang == "auto" and int(self.options.get("retries", 3)) > 1:
+                    result = self._recover_mixed(tts, text, voice, config)
                 if result is not None:
                     return result
             raise BackendError("speech was silent or too short after all attempts")

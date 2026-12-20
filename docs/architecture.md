@@ -17,4 +17,6 @@
 
 详见[协议与配置](../engine/docs/ARCHITECTURE.md)和[音色工作流](../engine/docs/VOICE_CLONING.md)。
 
-`speech.language_parts` 统一处理自动和指定语言的分段。英文分段上限为 `min(120, 3 × part_max)`。`engine.py` 优先选用同语种参考音频。自动模式下，若音色声明的 GPT-SoVITS 权重不可用，状态字段 `voice.weights_fallback` 提醒设置页显示基础模型提示。
+`speech.language_parts` 统一处理自动和指定语言的分段。声明 `native_mixed` 的适配器可以接收 `auto` 混合句。引擎按首个中日语片段选择参考。GPT-SoVITS 使用 `cut0` 整句合成，静音或过短时在剩余次数内按语种恢复。恢复结果整句入队，沿用原字幕。其他适配器继续接收单语片段。
+
+自动模式下，若音色声明的 GPT-SoVITS 权重不可用，状态字段 `voice.weights_fallback` 提醒设置页显示基础模型提示。
