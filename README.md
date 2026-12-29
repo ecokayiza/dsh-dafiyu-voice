@@ -60,6 +60,8 @@ GPT-SoVITS 需要一套可推理的模型树，包括底模、`GPT_SoVITS/config
 engine/models/gpt-sovits/
 ```
 
+GPT-SoVITS 默认使用 **V5 Turbo**（48 kHz、4 步）：`GPT_SoVITS/pretrained_models/gsv-v5-pretrained/` 需要 `s2Gv5turbo.pth` 和 `vocoder.pth`，GPT 用 `s1v3.ckpt`。`version: v2` 仍可切回旧的 32 kHz 底模。
+
 也可以用目录联接复用已有安装：
 
 ```powershell
@@ -97,6 +99,7 @@ cd engine
 | 当前音色 | 刚才建立的 `myvoice` |
 | 推理模型 | `gpt-sovits`，或 `auto` |
 | 模型版本 | `auto`、`finetuned` 或 `pretrained` |
+| GPT-SoVITS 权重版本 | `v5turbo`（默认）或 `v2` |
 | 运行设备 | `cuda` 或 `cpu` |
 
 保存后点 **启动引擎**，再用「音色」下方的 **试听** 检查。试听会走和 `speak` 工具相同的合成路径；改了设置后需要先保存。

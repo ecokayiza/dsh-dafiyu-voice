@@ -20,3 +20,5 @@
 `speech.language_parts` 统一处理自动和指定语言的分段。声明 `native_mixed` 的适配器可以接收 `auto` 混合句。引擎按首个中日语片段选择参考。GPT-SoVITS 使用 `cut0` 整句合成，静音或过短时在剩余次数内按语种恢复。恢复结果整句入队，沿用原字幕。其他适配器继续接收单语片段。
 
 自动模式下，若音色声明的 GPT-SoVITS 权重不可用，状态字段 `voice.weights_fallback` 提醒设置页显示基础模型提示。
+
+全局配置 `version` 默认 `v5turbo`，可切回 `v2`。插件用 `weightsVersion` 映射到该字段。音色微调权重严格按版本取用，不会跨版本回退。

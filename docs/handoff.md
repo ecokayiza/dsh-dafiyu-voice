@@ -1,5 +1,94 @@
 # 维护记录
 
+## 切回底模并清理
+
+2026-12-30：V5 微调的中文试听有噪点，用户要求换回 V5 官方底模（`model: pretrained`）。随后按要求把本次微调与测试产物整体移出工程到 `D:\Projects\_Temp\dsh_temp\v5-turbo-quarantine-20261230-012826`：`work/v5-turbo/`、`work/training/dafiyu/`、V5 训练日志和中间权重、`voices/dafiyu/weights/v5turbo/`、`train.list.with-en.bak`。`voice.json` 已去掉 v5turbo 权重引用，原来的 v2 日志目录恢复为 `Logs/dafiyu`，`train.list` 保持 14 条 zh/ja。没有删除文件。
+
+## V5 自然度 A/B
+
+用户反馈有合成味。固定种子 42，比较 4 组参数，各合成 4 句（冰美式、绕圈交锋、AI 开场白、日语车站）：
+
+| 变体 | steps | speed | temperature |
+| --- | ---: | ---: | ---: |
+| A | 4 | 1.05 | 1.0 |
+| B | 8 | 1.05 | 1.0 |
+| C | 16 | 1.05 | 1.0 |
+| D | 16 | 1.0 | 0.95 |
+
+16/16 次合成成功，均 48 kHz。A/B/C 每句时长相同，步数只增加耗时；D 因降速略长。转写对比：`battle` 和日语两句一致；D 的 AI 开场白把「八只邦布」写得比 A–C 更接近，但四组都把「绝区零」写成近音字。ASR 看不出明确自然度结论，待用户听感判断。
+
+每句的 `compare_*.wav` 按 A→B→C→D 顺序排列，间隔 0.8 秒；单变体文件、结果、转写都在 `engine/work/v5-turbo/ab/`。测试后已恢复原默认选项（steps 4、temperature 1、seed -1、speed 1.05）。
+
+## V5 微调后试句
+
+Harness 重启后，用运行中的引擎测 8 句（中文 6、日语 2），显式 `lang=zh/ja`、关闭播放，其余为当前配置（v5turbo、4 步、语速 1.05、随机种子）。状态确认 `config-version: v5turbo`、`weights_fallback: False`。首轮 7/8 返回成功；日语 `ja-evening` 在时长检查处失败（`speech was silent or too short after all attempts`），用不同随机种子重试 3 次均成功（4.32 / 5.40 / 4.88 秒），试句使用第一次重试版本。
+
+| 试句 | 时长（秒） | faster-whisper small 转写差异（已转简体、去标点） |
+| --- | ---: | --- |
+| AI 开场白 | 7.44 | AI→欸；绝区零→爵去灵；只邦布→支帮部 |
+| 绕圈正面交锋 | 4.64 | 绕→热 |
+| 结尾旁白 | 6.22 | 躲→夺 |
+| 冰美式 | 4.64 | 诶→嗯 |
+| 引语省略号 | 5.20 | 急→紧 |
+| 长句 | 11.32 | 一致 |
+| 日语晚间（重试 1） | 4.32 | 一致（お疲れ様／お疲れさま 视为一致） |
+| 日语车站 | 3.22 | 一致 |
+
+转写只作近似检查，同音字差异可能来自合成或 ASR；未做人耳试听。音频在 `engine/work/v5-turbo/sentences/`，汇总串音 `all-sentences.wav` 50.15 秒；原始结果 `results.json`、转写 `transcripts.json`、脚本 `sentence_tests.py` 和日志 `sentence-tests.log` 都在同目录。重启后 `speak` 再次成功，`out/say.wav` 为 48 kHz、5.6 秒。
+
+## V5 Turbo 微调（zh/ja）
+
+2026-12-30 按要求只用中文和日语数据微调：中文 9 段、日语 5 段，共 14 段、72.08 秒。`train.list` 原含 8 条不存在的英文音频条目（`en_01` 到 `en_08`），训练前已筛除并另存为 `train.list.with-en.bak`。
+
+引擎执行 `train --voice dafiyu --weights-version v5turbo`，RTX 5060、CUDA、种子 1234、batch 1：SoVITS LoRA rank 32 训练 2 轮（196 步），GPT 训练 15 轮，全程约 7 分钟。最终取 `dafiyu_e2_s196_l32.pth` 与 `dafiyu-e15.ckpt`，哈希核对后写入 `voices/dafiyu/weights/v5turbo/` 和 `voice.json` 的 `weights.v5turbo`。日志、配置在 `engine/work/training/dafiyu/`，训练导出在 `models/gpt-sovits/SoVITS_weights_v5turbo/`、`GPT_weights_v5turbo/`。
+
+| 检查 | 结果 |
+| --- | --- |
+| 引擎 V5 直连 | `weights_fallback: False`；zh 3.46 秒、ja 2.50 秒，均 48 kHz |
+| 本地 faster-whisper small 转写 | ja 一致；zh 识别「微调语音」有偏差，其余一致；未做人耳试听 |
+| 经 `speak` | 日志确认加载 V5 微调 GPT 与 LoRA；`out/say.wav` 48 kHz、3.56 秒 |
+
+运行时插件仍是旧模块，重启前保存页面设置会把 `config.json` 的 `version` 写回 `v2`；已在一次同步后把 version 设回 `v5turbo`，当前 speak 走 V5 微调。重启 Harness 加载插件 0.10.0 后该问题消失。
+
+## GPT-SoVITS V5 Turbo
+
+2026-12-30：引擎升级到 0.8.0，插件升级到 0.10.0。默认权重版本从 `v2` 切到 `v5turbo`（48 kHz，默认 4 步）：新增 `gsv-v5-pretrained/s2Gv5turbo.pth` 和 `vocoder.pth`，GPT 底模使用 `s1v3.ckpt`；两份文件的 SHA-256 与 HuggingFace 一致。v2 仍可通过 `version` 选择，权重按版本严格匹配，不再把 v2 微调借给 V5。
+
+插件新增「GPT-SoVITS 权重版本」(`weightsVersion`)：`v5turbo` / `v2`。升级时音色只有 v2 微调，所以 V5 Turbo 先用官方底模零样本合成；随后已完成 V5 微调（见上一节）。
+
+训练流程同时支持 V5：SoVITS 走 `s2_train_v3_lora.py`（LoRA），GPT 预训练改用 `s1v3.ckpt`；产物写入 `weights/v5turbo/`。V5 默认 SoVITS 2 轮、GPT 15 轮、batch 1、LoRA rank 32，可用 `--weights-version`、`--lora-rank`、`--epochs-s2/s1`、`--batch` 覆盖。随后已运行 V5 微调，见上一节。
+
+| 检查 | 结果 |
+| --- | --- |
+| 引擎单元测试 | 104 项通过 |
+| 插件 host/client probe | 全部通过 |
+| V5 实机合成 | 引擎直连与 speak 各成功一次，输出 48 kHz；speak 输出时长 3.36 秒 |
+| 英文专名转写 | 本地 faster-whisper small 未正确还原「V5 Turbo」，其余中文一致；未做人耳试听 |
+
+实机音频在 `engine/work/v5-turbo/zh-smoke.wav`，记录和脚本在同目录；`speak` 输出仍是 `engine/out/say.wav`（`steps` 已从 16 调到 4）。当前 Host 已完成插件 0.10.0 安装，但运行中的旧插件模块要到 Harness 重启或重载后才显示新版本选项；`engine/config.json` 已先切到 `v5turbo` 并通过 speak 验证。
+
+## 中英文问号断句
+
+本机中日音色使用 `auto`、语速 1.05、随机种子，关闭播放。原文为「Could you send me the file before 6pm？我今晚要加班看完。」。问号形成句界，英文借用日语参考，中文使用中文参考。计时为已加载模型的整条请求耗时，起音按首次超过 −39 dBFS 估算。
+
+| 轮次 | 合成调用 | 请求耗时 | 音频时长 | 起音前时长 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2 | 2.72 秒 | 6.24 秒 | 1.16 秒 |
+| 2 | 2 | 2.97 秒 | 6.32 秒 | 1.12 秒 |
+| 3 | 2 | 3.15 秒 | 6.96 秒 | 1.25 秒 |
+
+三次均无重试，两句均可听见。英文前端将时间写成 `sixpm`，音素和试听均对应 “six P M”。第 3 次中文开头听感近似重复「我」，自动转写未标出。配置、音频、转写和音素记录保存在 `engine/work/time-6pm/`。
+
+在独立进程中复用以上三组分段种子和相同权重，仅将英文段的参考音频和提示文本改为中文。英文仍按英语发音，中文段配置不变。
+
+| 轮次 | 英文时长 | 整条音频时长 | 起音前时长 | 试听结果 |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 24.52 秒 | 26.28 秒 | 73 毫秒 | 英文开头卡住，持续发长音 |
+| 2 | 2.60 秒 | 4.30 秒 | 73 毫秒 | 英文完整，时间读作 six P M |
+| 3 | 3.14 秒 | 5.32 秒 | 41 毫秒 | 英文完整，中文句首仍有轻微重复 |
+
+三次都通过现有时长检查，均未重试或回退。中文参考缩短了起音前的空白，但第 1 次的异常长音未被拦截。保留默认参考选择。结果位于 `engine/work/time-6pm/zh-ref/`。
+
 ## GPT-SoVITS 原生混读
 
 本机使用中日双语权重（GPT 第 16 轮、SoVITS 第 32 轮），语速 1.05，温度 0.95，尝试上限 5。两条混合句和一条中文句分别用种子 42、1234 合成。两种模式各预热一次，第二轮交换顺序。计时包含重试和 WAV 写入，关闭播放。每格为两次合计。

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dafiyu-engine"
-version = "0.7.6"
+version = "0.8.0"
 description = "Local voice engine for dsh-dafiyu-voice: one folder for code, GPT-SoVITS models, portable voices, inference and training."
 readme = "README.md"
 requires-python = ">=3.10,<3.13"

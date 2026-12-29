@@ -134,9 +134,16 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--backend", default=None, help="adapter name (default: from voice/config)")
     train.add_argument("--backend-root", default=None)
     train.add_argument("--python", default=None, help="interpreter with the adapter's training dependencies")
-    train.add_argument("--epochs-s2", type=int, default=200)
-    train.add_argument("--epochs-s1", type=int, default=30)
-    train.add_argument("--batch", type=int, default=4)
+    train.add_argument("--epochs-s2", type=int, default=None,
+                       help="default: v5turbo 2, v2 200")
+    train.add_argument("--epochs-s1", type=int, default=None,
+                       help="default: v5turbo 15, v2 30")
+    train.add_argument("--batch", type=int, default=None,
+                       help="default: v5turbo 1, v2 4")
+    train.add_argument("--weights-version", choices=("v5turbo", "v2"), default=None,
+                       help="GPT-SoVITS weights to produce (default: engine config.version)")
+    train.add_argument("--lora-rank", type=int, default=32,
+                       help="SoVITS LoRA rank for v5turbo")
     train.add_argument("--force", action="store_true")
     train.add_argument("--dry-run", action="store_true", help="write configs but do not train")
     train.set_defaults(run=_cmd_train)
@@ -332,6 +339,7 @@ def _cmd_train(args) -> int:
     prepare = getattr(backend, "prepare", None)
     if not callable(fit):
         raise WorkspaceError(f"adapter {name!r} does not support training")
+    version = args.weights_version or config.version
     try:
         if args.dry_run:
             result = fit(
@@ -340,6 +348,8 @@ def _cmd_train(args) -> int:
                 epochs_s2=args.epochs_s2,
                 epochs_s1=args.epochs_s1,
                 batch=args.batch,
+                version=version,
+                lora_rank=args.lora_rank,
                 dry_run=True,
             )
             print(f"s2      {result.s2_config}")
@@ -355,6 +365,7 @@ def _cmd_train(args) -> int:
                 workspace,
                 dataset=dataset,
                 experiment=voice_id,
+                version=version,
             )
             print(f"prepared {prepared.opt_dir}")
         result = fit(
@@ -363,6 +374,8 @@ def _cmd_train(args) -> int:
             epochs_s2=args.epochs_s2,
             epochs_s1=args.epochs_s1,
             batch=args.batch,
+            version=version,
+            lora_rank=args.lora_rank,
         )
         print(f"weights  {result.gpt}  {result.sovits}")
         return 0

@@ -97,7 +97,8 @@ def check(engine_root: str | Path | None = None) -> dict:
                 device=config.device,
                 python=config.backend_python or None,
             )
-            missing = list(backend.check())
+            check_version = getattr(backend, "check_version", None)
+            missing = list(check_version(config.version) if callable(check_version) else backend.check())
             if voice is not None:
                 check_voice = getattr(backend, "check_voice", None)
                 if callable(check_voice):

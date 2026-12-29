@@ -166,7 +166,9 @@ class Voice:
         """Fine-tuned (GPT, SoVITS) weights, or None to use the backend's stock pair."""
         if model == "pretrained":
             return None
-        entry = self.weights.get(version) or self.weights.get("v2") or {}
+        # A fine-tune belongs to the version that produced it. Never fall back
+        # to v2: its GPT and SoVITS checkpoints cannot load as V5 Turbo.
+        entry = self.weights.get(version) or {}
         gpt = entry.get("gpt")
         sovits = entry.get("sovits")
         complete = bool(gpt and sovits and gpt.is_file() and sovits.is_file())

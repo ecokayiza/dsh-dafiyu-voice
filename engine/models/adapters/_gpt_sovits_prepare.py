@@ -37,6 +37,7 @@ def prepare(
     backend_root: str | Path,
     dataset: str | Path | None = None,
     experiment: str = "dafiyu",
+    version: str = "v5turbo",
     python: str | None = None,
 ) -> Prepared:
     tree = Path(backend_root).expanduser().resolve()
@@ -65,7 +66,7 @@ def prepare(
             "i_part": "0",
             "all_parts": "1",
             "is_half": "True",
-            "version": "v2",
+            "version": version,
             "PYTHONPATH": os.pathsep.join(
                 [str(tree / "GPT_SoVITS"), str(tree)] + (
                     [environment["PYTHONPATH"]] if environment.get("PYTHONPATH") else []
@@ -82,7 +83,11 @@ def prepare(
             "sv_path": str(pretrained / "sv" / "pretrained_eres2netv2w24s4ep4.ckpt"),
         },
         "3-get-semantic.py": {
-            "pretrained_s2G": str(pretrained / "gsv-v2final-pretrained" / "s2G2333k.pth"),
+            "pretrained_s2G": str(
+                pretrained / "gsv-v5-pretrained" / "s2Gv5turbo.pth"
+                if version == "v5turbo"
+                else pretrained / "gsv-v2final-pretrained" / "s2G2333k.pth"
+            ),
             "s2config_path": "GPT_SoVITS/configs/s2.json",
         },
     }
@@ -113,4 +118,3 @@ def prepare(
         encoding="utf-8",
     )
     return Prepared(experiment=experiment, opt_dir=opt_dir, text=text, semantic=semantic)
-

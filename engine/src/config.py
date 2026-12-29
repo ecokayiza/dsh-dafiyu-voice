@@ -74,7 +74,7 @@ class Config:
     part_max: int = 26
     backend_root: str = ""
     backend_python: str = ""
-    version: str = "v2"
+    version: str = "v5turbo"
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -103,7 +103,7 @@ class Config:
         self.backend_python = (
             self.backend_python.strip() if isinstance(self.backend_python, str) else ""
         )
-        self.version = _text(self.version, "v2")
+        self.version = _text(self.version, "v5turbo").lower()
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any] | None, *, base: "Config | None" = None) -> "Config":

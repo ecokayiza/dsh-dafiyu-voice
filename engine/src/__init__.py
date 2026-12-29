@@ -15,7 +15,7 @@ voice, so no voice has to be registered anywhere.
 
 from __future__ import annotations
 
-__version__ = "0.7.6"
+__version__ = "0.8.0"
 
 #: Bumped whenever a request/response shape changes.
 PROTOCOL = 2

@@ -11,7 +11,7 @@ DSH 侧的前半部分：左侧栏语音页、全局 `speak` 工具、引擎进�
 1. **准备参考音**：3–10 秒干净、无伴奏、情绪稳定的人声，逐字稿写在旁边。参考音决定音色和语气。
 2. **导入音色**：在 engine 目录执行 `python -m src import-voice`，把参考音、逐字稿、语言写进 `engine/voices/<id>/voice.json`；有微调权重时加 `--weights v2 <gpt> <sovits>`。
 3. **可选微调**：素材够时用 `python -m src train` 走 dataset → prepare → fit，产物写回该音色的 `weights/<version>/`。训练能力由适配器提供，GPT-SoVITS 支持，F5 目前只有零样本。细节见 [VOICE_CLONING.md](../engine/docs/VOICE_CLONING.md)。
-4. **在插件里选音色与模型**：`voice` 选 id，或留空 auto（master 优先）；「模型」组里 `backend` 选适配器，`model` 用 `auto`（有微调权重就优先用）或 `finetuned`；`backendRoot` 可指向已有模型树。
+4. **在插件里选音色与模型**：`voice` 选 id，或留空 auto（master 优先）；「模型」组里 `backend` 选适配器，`weightsVersion` 选 `v5turbo`（默认）或 `v2`，`model` 用 `auto`（有微调权重就优先用）或 `finetuned`；`backendRoot` 可指向已有模型树。
 5. **试听与调参**：保存后先点「启动引擎」，再到「音色」下方试听；先调断句、语速，再动当前模型自己的「模型选项」，最后才考虑换参考音。保存后引擎自动重读配置。
 6. **接入对话**：系统提示词会注入 `persona`，模型调用全局 `speak` 工具即可出声。工具入队后立刻返回。引擎按顺序播放，可在播放时合成下一句。鲸鱼挂件从 `subtitlePort` 读取字幕。
 
@@ -34,6 +34,7 @@ DSH 侧的前半部分：左侧栏语音页、全局 `speak` 工具、引擎进�
 | `backend` | 推理适配器名，来自 `<engine>/models/adapters`；`auto` 跟随音色清单 |
 | `backendPython` | F5-TTS 可指定独立解释器。GPT-SoVITS 推理使用引擎 Python，预处理和训练可使用独立解释器 |
 | `model` / `device` | 模型版本 `auto` / `finetuned` / `pretrained`，以及 `cpu` / `cuda` |
+| `weightsVersion` | GPT-SoVITS 权重版本：`v5turbo`（默认，48 kHz、4 步）或 `v2`。不能跨版本混用微调权重 |
 | `backendRoot` | 模型目录；留空用 `<engine>/models/<backend>`，F5 则是 HuggingFace 缓存根 |
 | 通用合成参数 | `volume`、`speed`、`partMin`、`partMax` |
 | 模型选项 | 选中适配器后由 `OPTIONS` 动态生成，例如 `steps`、`temperature`、`top_k`、`nfe`、`cfg`；每个模型一份 |

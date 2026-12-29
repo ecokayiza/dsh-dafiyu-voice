@@ -113,7 +113,7 @@ class VoiceEngine:
             stamp = options_path.stat().st_mtime_ns
         except OSError:
             stamp = None
-        key = (name, str(root), config.device, config.backend_python, stamp)
+        key = (name, str(root), config.device, config.backend_python, stamp, config.version)
         if self._backend is not None and self._backend_key == key:
             return self._backend
         try:
@@ -179,7 +179,8 @@ class VoiceEngine:
             voice_info["weights_fallback"] = selected.weights_for(config.version, "auto") is None
         try:
             backend = self.backend(selected)
-            missing = list(backend.check())
+            check_version = getattr(backend, "check_version", None)
+            missing = list(check_version(config.version) if callable(check_version) else backend.check())
             check_voice = getattr(backend, "check_voice", None)
             if selected is not None and callable(check_voice):
                 try:

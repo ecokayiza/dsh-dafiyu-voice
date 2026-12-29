@@ -159,7 +159,7 @@ BACKEND = MyBackend
 | `speed` | 语速 |
 | `backend_root` / `backend_python` | 模型树 / 专用解释器 |
 | `part_min` / `part_max` | 通用断句长度 |
-| `version` | 权重版本（如 `v2`） |
+| `version` | GPT-SoVITS 权重版本：`v5turbo`（默认，48 kHz）或 `v2` |
 
 `speed`、`part_min`、`part_max` 对所有模型都成立，因此留在全局层。
 

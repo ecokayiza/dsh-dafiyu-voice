@@ -38,6 +38,8 @@ export const Config = z.object({
     .description('Interpreter for adapters that need their own environment; empty uses python'),
   model: z.string().default('auto')
     .description('auto = fine-tune when present, finetuned = require it, pretrained = stock'),
+  weightsVersion: z.string().default('v5turbo')
+    .description('GPT-SoVITS weight version: v5turbo (48 kHz) or v2 (32 kHz)'),
   device: z.string().default('cpu').description('cpu or cuda'),
   backendRoot: z.string().default('')
     .description('Model tree override; empty uses <engine>/models/<backend>'),
@@ -70,6 +72,7 @@ export const INTEGER_FIELDS = new Set([
 ])
 
 export const MODELS = ['auto', 'finetuned', 'pretrained']
+export const WEIGHT_VERSIONS = ['v5turbo', 'v2']
 export const DEVICES = ['cpu', 'cuda']
 
 /** True for a plain object (not an array, not null). */
@@ -109,6 +112,9 @@ export function effectiveConfig(raw) {
   next.backendPython = String(next.backendPython || '').trim()
   next.voice = String(next.voice || '').trim()
   next.model = MODELS.includes(String(next.model)) ? String(next.model) : 'auto'
+  next.weightsVersion = WEIGHT_VERSIONS.includes(String(next.weightsVersion))
+    ? String(next.weightsVersion)
+    : 'v5turbo'
   next.device = DEVICES.includes(String(next.device)) ? String(next.device) : 'cpu'
   next.persona = String(next.persona || '').trim() || DEFAULT_PERSONA
   next.play = next.play !== false
@@ -151,6 +157,9 @@ export function sanitizeSettings(base, patch) {
   if (Object.hasOwn(patch, 'model') && MODELS.includes(String(patch.model))) {
     next.model = String(patch.model)
   }
+  if (Object.hasOwn(patch, 'weightsVersion') && WEIGHT_VERSIONS.includes(String(patch.weightsVersion))) {
+    next.weightsVersion = String(patch.weightsVersion)
+  }
   if (Object.hasOwn(patch, 'device') && DEVICES.includes(String(patch.device))) {
     next.device = String(patch.device)
   }
@@ -170,6 +179,7 @@ export function toEngineConfig(settings) {
     backend: settings.backend || 'auto',
     backend_python: settings.backendPython || '',
     model: settings.model,
+    version: settings.weightsVersion || 'v5turbo',
     device: settings.device,
     port: settings.port,
     subtitle_port: settings.subtitlePort,
@@ -179,6 +189,5 @@ export function toEngineConfig(settings) {
     part_min: settings.partMin,
     part_max: settings.partMax,
     backend_root: settings.backendRoot || '',
-    version: 'v2',
   }
 }

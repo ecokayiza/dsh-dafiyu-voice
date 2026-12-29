@@ -1,4 +1,4 @@
-"""Fine-tune a voice with GPT-SoVITS' own training scripts.
+"""Fine-tune a voice with GPT-SoVITS' own training scripts (v2 or V5 Turbo).
 
 The heavy lifting belongs to the backend tree; this module only builds the two
 config files (SoVITS `s2.json`, GPT `s1longer-v2.yaml`), runs the trainers and
@@ -22,6 +22,8 @@ from src.workspace import Workspace, WorkspaceError, write_json
 S2_EPOCHS = 200
 S1_EPOCHS = 30
 BATCH = 4
+DEFAULT_VERSION = "v5turbo"
+SUPPORTED_VERSIONS = ("v5turbo", "v2")
 
 
 @dataclass(slots=True)
@@ -38,12 +40,24 @@ def fit(
     voice_id: str,
     *,
     backend_root: str | Path,
-    epochs_s2: int = S2_EPOCHS,
-    epochs_s1: int = S1_EPOCHS,
-    batch: int = BATCH,
+    epochs_s2: int | None = None,
+    epochs_s1: int | None = None,
+    batch: int | None = None,
+    version: str = DEFAULT_VERSION,
+    lora_rank: int = 32,
     python: str | None = None,
     dry_run: bool = False,
 ) -> FitResult:
+    if version not in SUPPORTED_VERSIONS:
+        raise WorkspaceError(
+            f"unsupported GPT-SoVITS version {version!r}; expected {', '.join(SUPPORTED_VERSIONS)}"
+        )
+    if epochs_s2 is None:
+        epochs_s2 = 2 if version == "v5turbo" else S2_EPOCHS
+    if epochs_s1 is None:
+        epochs_s1 = 15 if version == "v5turbo" else S1_EPOCHS
+    if batch is None:
+        batch = 1 if version == "v5turbo" else BATCH
     tree = Path(backend_root).expanduser().resolve()
     if not (tree / "GPT_SoVITS").is_dir():
         raise WorkspaceError(f"GPT-SoVITS tree not found: {tree}")
@@ -54,8 +68,8 @@ def fit(
     log_dir = tree / "Logs" / voice_id
     experiment_dir = workspace.work / "training" / voice_id
     experiment_dir.mkdir(parents=True, exist_ok=True)
-    # The v2 trainer moves both checkpoints here without creating the directory.
-    (log_dir / "logs_s2_v2").mkdir(parents=True, exist_ok=True)
+    # The trainers move both checkpoints here without creating the directory.
+    (log_dir / f"logs_s2_{version}").mkdir(parents=True, exist_ok=True)
 
     s2_config = _build_s2(
         tree,
@@ -64,6 +78,8 @@ def fit(
         epochs=epochs_s2,
         batch=batch,
         log_dir=log_dir,
+        version=version,
+        lora_rank=lora_rank,
     )
     s1_config = _build_s1(
         tree,
@@ -72,6 +88,7 @@ def fit(
         epochs=epochs_s1,
         batch=batch,
         log_dir=log_dir,
+        version=version,
     )
     result = FitResult(experiment=voice_id, s2_config=s2_config, s1_config=s1_config)
     if dry_run:
@@ -79,14 +96,16 @@ def fit(
 
     runner = python or sys.executable
     environment = _environment(tree)
-    gpt_dir = tree / "GPT_weights_v2"
-    sovits_dir = tree / "SoVITS_weights_v2"
+    gpt_dir = tree / f"GPT_weights_{version}"
+    sovits_dir = tree / f"SoVITS_weights_{version}"
     gpt_dir.mkdir(exist_ok=True)
     sovits_dir.mkdir(exist_ok=True)
     gpt_before = _checkpoints(gpt_dir, voice_id, r"-e\d+\.ckpt")
-    sovits_before = _checkpoints(sovits_dir, voice_id, r"_e\d+_s\d+\.pth")
+    sovits_suffix = r"_e\d+_s\d+_l\d+\.pth" if version == "v5turbo" else r"_e\d+_s\d+\.pth"
+    sovits_before = _checkpoints(sovits_dir, voice_id, sovits_suffix)
+    train_script = "GPT_SoVITS/s2_train_v3_lora.py" if version == "v5turbo" else "GPT_SoVITS/s2_train.py"
     subprocess.run(
-        [runner, "-s", "GPT_SoVITS/s2_train.py", "--config", str(s2_config)],
+        [runner, "-s", train_script, "--config", str(s2_config)],
         cwd=tree,
         env=environment,
         check=True,
@@ -99,13 +118,13 @@ def fit(
     )
 
     gpt = _newest_changed(gpt_before, _checkpoints(gpt_dir, voice_id, r"-e\d+\.ckpt"))
-    sovits = _newest_changed(sovits_before, _checkpoints(sovits_dir, voice_id, r"_e\d+_s\d+\.pth"))
+    sovits = _newest_changed(sovits_before, _checkpoints(sovits_dir, voice_id, sovits_suffix))
     if gpt is None or sovits is None:
         raise WorkspaceError(
             f"training finished but no new weight pair for {voice_id!r} was found under {tree} "
-            "(GPT_weights_v2 / SoVITS_weights_v2)"
+            f"(GPT_weights_{version} / SoVITS_weights_{version})"
         )
-    target = voice.root / "weights" / "v2"
+    target = voice.root / "weights" / version
     target.mkdir(parents=True, exist_ok=True)
     gpt_target = target / "gpt.ckpt"
     sovits_target = target / "sovits.pth"
@@ -114,9 +133,9 @@ def fit(
 
     manifest = json.loads((voice.root / "voice.json").read_text(encoding="utf-8"))
     weights = manifest.setdefault("weights", {})
-    weights["v2"] = {
-        "gpt": "weights/v2/gpt.ckpt",
-        "sovits": "weights/v2/sovits.pth",
+    weights[version] = {
+        "gpt": f"weights/{version}/gpt.ckpt",
+        "sovits": f"weights/{version}/sovits.pth",
     }
     write_json(voice.root / "voice.json", manifest)
     result.gpt = gpt_target
@@ -132,6 +151,8 @@ def _build_s2(
     epochs: int,
     batch: int,
     log_dir: Path,
+    version: str,
+    lora_rank: int = 32,
 ) -> Path:
     source = tree / "GPT_SoVITS" / "configs" / "s2.json"
     try:
@@ -139,14 +160,28 @@ def _build_s2(
     except (OSError, json.JSONDecodeError) as error:
         raise WorkspaceError(f"cannot read {source}: {error}") from error
     train = data.setdefault("train", {})
-    pretrained = tree / "GPT_SoVITS" / "pretrained_models" / "gsv-v2final-pretrained"
+    if version == "v5turbo":
+        pretrained = tree / "GPT_SoVITS" / "pretrained_models" / "gsv-v5-pretrained"
+        train.update(
+            {
+                "pretrained_s2G": str(pretrained / "s2Gv5turbo.pth"),
+                "pretrained_s2D": "",
+                "lora_rank": int(lora_rank),
+            }
+        )
+    else:
+        pretrained = tree / "GPT_SoVITS" / "pretrained_models" / "gsv-v2final-pretrained"
+        train.update(
+            {
+                "pretrained_s2G": str(pretrained / "s2G2333k.pth"),
+                "pretrained_s2D": str(pretrained / "s2D2333k.pth"),
+            }
+        )
     train.update(
         {
             "batch_size": int(batch),
             "epochs": int(epochs),
             "text_low_lr_rate": 0.4,
-            "pretrained_s2G": str(pretrained / "s2G2333k.pth"),
-            "pretrained_s2D": str(pretrained / "s2D2333k.pth"),
             "if_save_latest": True,
             "if_save_every_weights": True,
             "save_every_epoch": max(1, int(epochs) // 4),
@@ -155,12 +190,12 @@ def _build_s2(
             "fp16_run": True,
         }
     )
-    data.setdefault("model", {})["version"] = "v2"
+    data.setdefault("model", {})["version"] = version
     data.setdefault("data", {})["exp_dir"] = str(log_dir)
     data["s2_ckpt_dir"] = str(log_dir)
-    data["save_weight_dir"] = "SoVITS_weights_v2"
+    data["save_weight_dir"] = f"SoVITS_weights_{version}"
     data["name"] = experiment
-    data["version"] = "v2"
+    data["version"] = version
     write_json(target, data)
     return target
 
@@ -173,6 +208,7 @@ def _build_s1(
     epochs: int,
     batch: int,
     log_dir: Path,
+    version: str = DEFAULT_VERSION,
 ) -> Path:
     try:
         import yaml
@@ -186,7 +222,13 @@ def _build_s1(
     if not isinstance(data, dict):
         raise WorkspaceError(f"{source} did not parse as a mapping")
     train = data.setdefault("train", {})
-    pretrained = tree / "GPT_SoVITS" / "pretrained_models" / "gsv-v2final-pretrained"
+    if version == "v5turbo":
+        pretrained_gpt = tree / "GPT_SoVITS" / "pretrained_models" / "s1v3.ckpt"
+    else:
+        pretrained_gpt = (
+            tree / "GPT_SoVITS" / "pretrained_models" / "gsv-v2final-pretrained"
+            / "s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt"
+        )
     train.update(
         {
             "batch_size": int(batch),
@@ -195,16 +237,14 @@ def _build_s1(
             "if_save_every_weights": True,
             "if_save_latest": True,
             "if_dpo": False,
-            "half_weights_save_dir": "GPT_weights_v2",
+            "half_weights_save_dir": f"GPT_weights_{version}",
             "exp_name": experiment,
         }
     )
-    data["pretrained_s1"] = str(
-        pretrained / "s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt"
-    )
+    data["pretrained_s1"] = str(pretrained_gpt)
     data["train_semantic_path"] = str(log_dir / "6-name2semantic.tsv")
     data["train_phoneme_path"] = str(log_dir / "2-name2text.txt")
-    data["output_dir"] = str(log_dir / "logs_s1_v2")
+    data["output_dir"] = str(log_dir / f"logs_s1_{version}")
     target.write_text(yaml.dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
     return target
 
@@ -231,4 +271,3 @@ def _checkpoints(directory: Path, voice_id: str, suffix: str) -> dict[Path, int]
 def _newest_changed(before: dict[Path, int], after: dict[Path, int]) -> Path | None:
     changed = (path for path, stamp in after.items() if before.get(path) != stamp)
     return max(changed, key=after.get, default=None)
-

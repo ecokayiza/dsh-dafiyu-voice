@@ -74,12 +74,15 @@ New-Item -ItemType Junction -Path engine\models\gpt-sovits `
 ```text
 gpt-sovits/
   GPT_SoVITS/
-    pretrained_models/        s1/s2 底模、chinese-hubert-base、chinese-roberta-wwm-ext-large
+    pretrained_models/        底模（V5：gsv-v5-pretrained/s2Gv5turbo.pth、vocoder.pth、s1v3.ckpt）
+                              chinese-hubert-base、chinese-roberta-wwm-ext-large
     configs/                  s2.json、s1longer-v2.yaml
     prepare_datasets/         1-get-text.py ...
-  GPT_weights_v2/             微调产出的 GPT 权重
-  SoVITS_weights_v2/          微调产出的 SoVITS 权重
+  GPT_weights_v5turbo/        微调产出的 GPT 权重（v2 时是 GPT_weights_v2）
+  SoVITS_weights_v5turbo/     微调产出的 SoVITS LoRA（v2 时是 SoVITS_weights_v2）
 ```
+
+`config.json` 的 `version` 默认 `v5turbo`，可设 `v2`。V5 Turbo 输出 48 kHz，`steps` 默认 4；训练使用 `s2_train_v3_lora.py`，产物在 `voices/<id>/weights/v5turbo/`。v2 权重不能当作 V5 权重加载。
 
 ## 模型适配器
 

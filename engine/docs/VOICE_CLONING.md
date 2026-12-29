@@ -126,7 +126,7 @@ engine/
 
 `--sample LANG AUDIO TEXT` 可重复：`zh`、`ja`、`en` 各一条，引擎按语言挑参考。至少要有 `zh`；`auto` 模式下英文没有 `en` 参考时优先借用 `ja`，其余缺失语言回退到 `zh`。
 
-`--weights VERSION GPT SOVITS` 可选，也可重复。它把微调权重复制进 `voices/<id>/weights/<version>/`，让音色包自包含；不传则用后端底模。
+`--weights VERSION GPT SOVITS` 可选，也可重复。它把微调权重复制进 `voices/<id>/weights/<version>/`，让音色包自包含；不传则用后端底模。版本默认 `v5turbo`，也可选 `v2`。
 
 产物：
 
@@ -222,19 +222,21 @@ ffmpeg -i source.m4a -ac 1 -ar 32000 -vn vocals.wav
 ```powershell
 & $py -m src train --voice dafiyu --plan C:\clips\segments.json `
   --python C:\path\to\gpt-sovits\venv\Scripts\python.exe `
-  --epochs-s2 200 --epochs-s1 30
+  --weights-version v5turbo --epochs-s2 2 --epochs-s1 15
 ```
 
 `--python` 指向**装了 GPT-SoVITS 依赖**的解释器；不传就用当前引擎解释器。训练分两段：
 
 1. `prepare`：跑上游的 `1-get-text.py`、`2-get-hubert-wav32k.py`、`3-get-semantic.py`，产出 `2-name2text.txt` 和 `6-name2semantic.tsv`。
-2. `fit`：跑 `s2_train.py`（SoVITS）和 `s1_train.py`（GPT），只把本次生成或更新且名称匹配当前音色的权重复制到 `voices/<id>/weights/v2/`，并更新 `voice.json` 的 `weights.v2`。
+2. `fit`：V5 用 `s2_train_v3_lora.py`（SoVITS LoRA）和 `s1_train.py`（GPT），只把本次生成或更新且名称匹配当前音色的权重复制到 `voices/<id>/weights/<version>/`，并更新 `voice.json` 的 `weights.<version>`。`--weights-version v2` 保留原来的 `s2_train.py` 流程。
+
+V5 Turbo 默认 SoVITS 2 轮、GPT 15 轮、batch 1、LoRA rank 32（`--lora-rank` 可调），v2 默认 200/30/4。train 期间可自行覆盖 `--epochs-s2`、`--epochs-s1`、`--batch`。
 
 产物：
 
 ```text
-engine/voices/dafiyu/weights/v2/gpt.ckpt
-engine/voices/dafiyu/weights/v2/sovits.pth
+engine/voices/dafiyu/weights/v5turbo/gpt.ckpt
+engine/voices/dafiyu/weights/v5turbo/sovits.pth
 ```
 
 ### 4.3 切到微调
@@ -245,7 +247,7 @@ engine/voices/dafiyu/weights/v2/sovits.pth
 & $py -m src say "今天也在这里陪你。" --voice dafiyu
 ```
 
-微调权重和底模的版本要匹配（`version: v2`）。换底模后，旧权重通常要重训。
+微调权重和底模的版本要匹配（`version` 默认 `v5turbo`，可显式设 `v2`）。换底模后，旧权重通常要重训。
 
 ## 5. 接到插件
 
@@ -253,7 +255,7 @@ engine/voices/dafiyu/weights/v2/sovits.pth
 
 - **引擎目录**：`C:\path\to\dsh-dafiyu-voice\engine`
 - **解释器**：`C:\path\to\python.exe`，或留空让插件按 `<engine>/env-gsv`、`<engine>/.venv`、`PATH` 查找
-- **当前音色**：`dafiyu`；**推理模型**：`auto` 或 `gpt-sovits`；**模型版本**：`finetuned`
+- **当前音色**：`dafiyu`；**推理模型**：`auto` 或 `gpt-sovits`；**模型版本**：`finetuned`；**GPT-SoVITS 权重版本**：`v5turbo`（默认）或 `v2`
 - **模型目录**：留空则用 `<engine>/models/gpt-sovits`
 - **模型选项**：保存后自动出现 GPT-SoVITS 的 `steps` / `temperature` / `topK` 等字段
 
@@ -284,7 +286,7 @@ GPT-SoVITS 的常用值：
 
 | 参数 | 默认 | 作用 | 建议 |
 | --- | --- | --- | --- |
-| `steps` | 16 | 扩散步数 | CPU 16；追求质量 24–32，慢一倍 |
+| `steps` | 4 | V5 Turbo 扩散步数 | 默认 4；步数越多越慢，v2 解码不使用 |
 | `temperature` | 1.0 | 采样温度 | 0.8–1.0 更稳；>1.2 容易飘 |
 | `top_p` | 0.9 | 核采样 | 0.8–0.95 |
 | `top_k` | 15 | 候选截断 | 10–20 |

@@ -263,7 +263,7 @@ window.__ModuleLoader__.load({
       { key: 'partMax', label: '最长分段', min: 8, max: 120, step: 1, hint: '英文按三倍字符数分段，最多 120 个字符。' },
     ]
 
-    const STRINGS = ['engine', 'python', 'voice', 'backend', 'backendPython', 'model', 'device', 'backendRoot', 'persona']
+    const STRINGS = ['engine', 'python', 'voice', 'backend', 'backendPython', 'model', 'weightsVersion', 'device', 'backendRoot', 'persona']
 
     /** The voice settings page opened from the sidebar. */
     function VoicePage() {
@@ -654,6 +654,10 @@ window.__ModuleLoader__.load({
         { value: 'finetuned', label: 'finetuned：必须用微调' },
         { value: 'pretrained', label: 'pretrained：官方底模' },
       ]
+      const weightVersionOptions = [
+        { value: 'v5turbo', label: 'v5 Turbo：48 kHz，默认 4 步' },
+        { value: 'v2', label: 'v2：32 kHz，原权重' },
+      ]
       const modelSchema = Array.isArray(value.engine?.model_options?.schema)
         ? value.engine.model_options.schema
         : []
@@ -722,7 +726,8 @@ window.__ModuleLoader__.load({
             ? React.createElement('p', { style: hintStyle }, '字幕服务未启动，请检查字幕端口是否被占用。')
             : null,
           value.engine?.voice?.weights_fallback
-            ? React.createElement('p', { style: hintStyle }, '当前使用基础模型。请检查音色配置中的两个权重文件路径。')
+            ? React.createElement('p', { style: hintStyle },
+              `当前 ${form.weightsVersion || '所选'} 权重版本没有可用的微调权重，正在使用官方底模。`)
             : null,
           missing.length
             ? React.createElement('div', {
@@ -840,6 +845,7 @@ window.__ModuleLoader__.load({
             },
             selectField('backend', '推理模型', '适配器来自 <engine>/models/adapters；auto 使用音色清单记录的模型。', backendOptions),
             wide(textField('backendPython', '模型专用解释器', 'F5 可使用独立 Python。GPT-SoVITS 推理使用上方的引擎解释器。', '.../python')),
+            selectField('weightsVersion', 'GPT-SoVITS 权重版本', 'v5 Turbo 使用 48 kHz 和独立声码器；v2 继续用原来的 32 kHz 权重。两个版本的权重不能混用。', weightVersionOptions),
             selectField('model', '模型版本', 'auto 有微调就用微调；finetuned 强制微调；pretrained 用官方底模。', versionOptions),
             selectField('device', '运行设备', 'CPU 稳；CUDA 快，需要 CUDA 版 torch。', deviceOptions),
             wide(textField('backendRoot', '模型目录', '留空用 <engine>/models/<推理模型>；也可以指向已有的模型树。', '.../models/gpt-sovits')),

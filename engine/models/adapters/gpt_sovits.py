@@ -1,11 +1,11 @@
-"""GPT-SoVITS inference.
+"""GPT-SoVITS inference (V5 Turbo and v2).
 
 The heavy import (`torch`, the GPT-SoVITS tree) happens on first use, inside
 `_build`, so `dafiyu doctor` and the CLI can report a missing environment
 instead of crashing at import time.
 
 Each piece is checked before playback. If the accelerated decoder stops early,
-retry through the regular v2 decoder before changing checkpoints.
+retry through the regular decoder before changing checkpoints.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from src.workspace import Sample, WorkspaceError, Voice
 logger = logging.getLogger("dafiyu.backend.gpt_sovits")
 
 NAME = "gpt-sovits"
-TITLE = "GPT-SoVITS v2"
+TITLE = "GPT-SoVITS v5 Turbo"
 DESCRIPTION = "Zero-shot and fine-tuned Chinese/Japanese/English voice cloning."
 
 #: Model-scoped knobs. This list, not `src/config.py`, is the editable truth for
@@ -40,11 +40,11 @@ OPTIONS = [
         "key": "steps",
         "label": "采样步数",
         "type": "int",
-        "default": 16,
+        "default": 4,
         "min": 4,
         "max": 64,
         "step": 1,
-        "help": "仅影响使用扩散采样的模型。标准 v2 解码不使用此参数。",
+        "help": "V5 Turbo 默认 4 步，步数越多越慢。v2 解码不使用此参数。",
     },
     {
         "key": "temperature",
@@ -112,6 +112,16 @@ STOCK_GPT = Path("GPT_SoVITS/pretrained_models/gsv-v2final-pretrained") / (
     "s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt"
 )
 STOCK_SOVITS = Path("GPT_SoVITS/pretrained_models/gsv-v2final-pretrained") / "s2G2333k.pth"
+DEFAULT_VERSION = "v5turbo"
+#: (stock GPT, stock SoVITS, vocoder). v2 voices keep working when selected.
+STOCKS = {
+    "v5turbo": (
+        Path("GPT_SoVITS/pretrained_models/s1v3.ckpt"),
+        Path("GPT_SoVITS/pretrained_models/gsv-v5-pretrained/s2Gv5turbo.pth"),
+        Path("GPT_SoVITS/pretrained_models/gsv-v5-pretrained/vocoder.pth"),
+    ),
+    "v2": (STOCK_GPT, STOCK_SOVITS, None),
+}
 
 
 _SIBLINGS: dict[str, object] = {}
@@ -196,6 +206,7 @@ class GptSovitsBackend:
         self.options = dict(options or {})
         self.python = python
         self._tts = None
+        self._version = DEFAULT_VERSION
         self._weights_key: tuple[str, str] | None = None
         self._lock = threading.Lock()
 
@@ -219,6 +230,7 @@ class GptSovitsBackend:
         *,
         dataset=None,
         experiment: str = "dafiyu",
+        version: str = DEFAULT_VERSION,
         python: str | None = None,
     ):
         """Run the upstream preprocessing passes for a prepared dataset."""
@@ -227,6 +239,7 @@ class GptSovitsBackend:
             backend_root=self.root,
             dataset=dataset,
             experiment=experiment,
+            version=version,
             python=python or self.python,
         )
 
@@ -235,9 +248,11 @@ class GptSovitsBackend:
         workspace,
         voice_id: str,
         *,
-        epochs_s2: int = 200,
-        epochs_s1: int = 30,
-        batch: int = 4,
+        epochs_s2: int | None = None,
+        epochs_s1: int | None = None,
+        batch: int | None = None,
+        version: str = DEFAULT_VERSION,
+        lora_rank: int = 32,
         python: str | None = None,
         dry_run: bool = False,
     ):
@@ -249,6 +264,8 @@ class GptSovitsBackend:
             epochs_s2=epochs_s2,
             epochs_s1=epochs_s1,
             batch=batch,
+            version=version,
+            lora_rank=lora_rank,
             python=python or self.python,
             dry_run=dry_run,
         )
@@ -263,18 +280,32 @@ class GptSovitsBackend:
     def pretrained(self) -> Path:
         return self.tree / "GPT_SoVITS" / "pretrained_models"
 
+    def _stock(self, version: str) -> tuple[Path, Path, Path | None]:
+        try:
+            gpt, sovits, vocoder = STOCKS[version]
+        except KeyError as error:
+            raise BackendError(
+                f"unsupported GPT-SoVITS version {version!r}; expected {', '.join(STOCKS)}"
+            ) from error
+        return self.tree / gpt, self.tree / sovits, (self.tree / vocoder if vocoder else None)
+
     def weight_pair(self, voice: Voice, version: str, model: str) -> tuple[Path, Path]:
-        """Fine-tuned pair when complete, otherwise the stock v2 pair."""
+        """Fine-tuned pair when complete, otherwise the stock pair for that version."""
         try:
             pair = voice.weights_for(version, model)
         except WorkspaceError as error:
             raise BackendError(str(error)) from error
         if pair is not None:
             return pair
-        return self.tree / STOCK_GPT, self.tree / STOCK_SOVITS
+        gpt, sovits, _ = self._stock(version)
+        return gpt, sovits
 
     def check(self) -> list[str]:
         """Missing prerequisites, as human-readable lines."""
+        return self.check_version(DEFAULT_VERSION)
+
+    def check_version(self, version: str) -> list[str]:
+        """Missing prerequisites for one GPT-SoVITS weight version."""
         missing: list[str] = []
         if not self.tree.is_dir():
             missing.append(f"GPT-SoVITS tree not found: {self.tree}")
@@ -282,11 +313,16 @@ class GptSovitsBackend:
         for name in (
             "GPT_SoVITS/pretrained_models/chinese-hubert-base",
             "GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large",
-            str(STOCK_GPT),
-            str(STOCK_SOVITS),
         ):
             if not (self.tree / name).exists():
                 missing.append(f"missing {self.tree / name}")
+        try:
+            gpt, sovits, vocoder = self._stock(version)
+        except BackendError as error:
+            return missing + [str(error)]
+        for path in (gpt, sovits, vocoder):
+            if path is not None and not path.exists():
+                missing.append(f"missing {path}")
         return missing
 
     def check_voice(self, voice: Voice, config: Config) -> list[str]:
@@ -295,8 +331,14 @@ class GptSovitsBackend:
             pair = self.weight_pair(voice, config.version, config.model)
         except BackendError as error:
             return [str(error)]
-        missing = [str(path) for path in pair if not Path(path).is_file()]
-        return [f"weights not found: {path}" for path in missing]
+        missing = [f"weights not found: {path}" for path in pair if not Path(path).is_file()]
+        try:
+            _, _, vocoder = self._stock(config.version)
+        except BackendError as error:
+            return missing + [str(error)]
+        if vocoder is not None and not vocoder.is_file():
+            missing.append(f"vocoder not found: {vocoder}")
+        return missing
 
     # --------------------------------------------------------------- lifecycle
 
@@ -307,13 +349,14 @@ class GptSovitsBackend:
 
     def warm_voice(self, voice: Voice, config: Config) -> None:
         with self._lock:
+            self._version = config.version
             pair = self.weight_pair(voice, config.version, config.model)
             self._activate(self._build(pair), *pair)
 
     def _build(self, pair: tuple[Path, Path] | None = None):
         if self._tts is not None:
             return self._tts
-        missing = self.check()
+        missing = self.check_version(self._version)
         if missing:
             raise BackendError("; ".join(missing))
 
@@ -322,12 +365,12 @@ class GptSovitsBackend:
             if entry not in sys.path:
                 sys.path.insert(0, entry)
 
-        gpt, sovits = pair or (self.tree / STOCK_GPT, self.tree / STOCK_SOVITS)
+        gpt, sovits = pair or self._stock(self._version)[:2]
         is_half = self.device == "cuda"
         settings = {
             "device": self.device,
             "is_half": is_half,
-            "version": "v2",
+            "version": self._version,
             "t2s_weights_path": str(gpt),
             "vits_weights_path": str(sovits),
             "cnhuhbert_base_path": str(self.pretrained / "chinese-hubert-base"),
@@ -495,6 +538,7 @@ class GptSovitsBackend:
     ) -> tuple:
         """Synthesise one part. Returns (float32 mono, sample rate)."""
         with self._lock:
+            self._version = config.version
             gpt, sovits = self.weight_pair(voice, config.version, config.model)
             if not gpt.is_file() or not sovits.is_file():
                 raise BackendError(f"weights not found: {gpt} / {sovits}")
@@ -502,7 +546,7 @@ class GptSovitsBackend:
             tts = self._build((gpt, sovits))
             # Only switch the GPT component if ordinary decoding also failed.
             candidates = [gpt]
-            stock = self.tree / STOCK_GPT
+            stock = self._stock(config.version)[0]
             if gpt != stock and stock.is_file():
                 candidates.append(stock)
             for checkpoint in candidates:
